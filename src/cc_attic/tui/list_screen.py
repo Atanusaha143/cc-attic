@@ -59,7 +59,7 @@ WORDS = {
     Kind.MEMORY: "memory",
 }  # what an item is, where its own kind doesn't say it
 AROUND = 77  # columns that the other two boxes, the borders, the cursor and the scrollbar take
-SORTS = ["suggested", "size", "last use", "cost", "name"]
+SORTS = ["last use", "suggested", "size", "cost", "name"]  # the first is the usual one: longest unused on top
 GROUPS = ["scope", "source", "none"]
 NO_SOURCE = "No known source"
 KEYS: Keys = [
@@ -78,7 +78,7 @@ KEYS: Keys = [
     ("n", "write a note about what it was", ("n",)),
     ("c", "show one scope, then the next", ("c",)),
     ("g", "group by scope, by source, or not at all", ("g",)),
-    ("s", "sort by size, last use, cost or name", ("s",)),
+    ("s", "sort by last use, suggested first, size, cost or name", ("s",)),
     ("/", "search everything", ("slash",)),
     ("esc", "clear the search", ("escape",)),
     ("r", "look again", ("r",)),
@@ -351,7 +351,8 @@ class ListScreen(Browser[None]):
         left = [i for i in items if i.suggested]
         size, tokens = sum(map(leftover_size, left)), tokens_text(left)
         more = [SCOPES[self.scope_filter]] if self.scope_filter and not self.search else []
-        more += [f"by {self.sort_by}"] if self.sort_by != SORTS[0] else []
+        by = "suggested first" if self.sort_by == "suggested" else f"by {self.sort_by}"
+        more += [by] if self.sort_by != SORTS[0] else []
         if self.inv is None:
             first, second = "", []
         elif self.search:

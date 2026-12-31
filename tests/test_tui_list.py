@@ -202,14 +202,31 @@ async def test_keys_typed_into_the_search_do_nothing_else(stocked):
         assert pilot.app.main.search == "q3 g" and pilot.app.main.shelf == 0 and pilot.app.is_running
 
 
+async def test_what_was_not_used_for_longest_comes_first(stocked):
+    ago = {name: (NOW - days * DAY).timestamp() * 1000 for name, days in (("a", 200), ("b", 20))}
+    stocked.claude_json(skillUsage={name: {"usageCount": 1, "lastUsedAt": at} for name, at in ago.items()})
+    async with opened(stocked) as pilot:
+        for key in ("1", "2", "7"):
+            await pilot.press(key)
+            items = pilot.app.main.shown_items()
+            last = [i.use.last.timestamp() if i.use and i.use.last else 0 for i in items]
+            assert last == sorted(last) and len(set(last)) > 1, key
+            unseen = [i.suggested for i in items if not (i.use and i.use.last)]
+            assert unseen == sorted(unseen, reverse=True)  # among those without any use, the suggested ones first
+        assert "by last use" not in on_screen(pilot)  # the usual order needs no words
+
+
 async def test_sorting(stocked):
     async with opened(stocked) as pilot:
         await pilot.press("7")
         screen = pilot.app.main
         await pilot.press("s")
+        flags = [i.suggested for i in screen.shown_items()]
+        assert flags == sorted(flags, reverse=True) and "suggested first" in on_screen(pilot)
+        await pilot.press("s")
         sizes = [i.size or 0 for i in screen.shown_items()]
         assert screen.sort_by == "size" and sizes == sorted(sizes, reverse=True) and "by size" in on_screen(pilot)
-        await pilot.press("s", "s", "s")
+        await pilot.press("s", "s")
         assert screen.sort_by == "name" and [i.name.lower() for i in screen.shown_items()] == sorted(
             i.name.lower() for i in screen.shown_items()
         )
