@@ -39,6 +39,10 @@ class Mover:
         self.count = len(self.trash.entries())
         self._last: list[Entry] = []  # what u puts back
 
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._last)
+
     # one thing at a time
 
     def allowed(self) -> bool:

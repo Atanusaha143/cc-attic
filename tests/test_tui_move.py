@@ -417,3 +417,58 @@ async def test_it_says_that_nothing_is_deleted_while_the_period_is_unknown(stock
     stocked.write_file(".cc-attic/settings.json", text)
     async with opened(stocked) as pilot:
         assert "Nothing in the Trash is deleted by itself until ~/.cc-attic/settings.json is repaired" in said(pilot)
+
+
+# the keys at the bottom
+
+
+USEFUL = "space pick t move to Trash enter open ←→ shelf / search k keep z Trash q quit"
+
+
+def keys(pilot) -> str:
+    return " ".join(on_screen(pilot).rstrip().splitlines()[-1].split())
+
+
+@pytest.mark.parametrize(
+    ("width", "shown"),
+    [
+        (170, f"{USEFUL} n note s sort , settings ? all keys"),
+        (130, f"{USEFUL} ? all keys"),
+        (80, "space pick t move to Trash enter open ←→ shelf ? all keys"),
+    ],
+)  # fmt: skip
+async def test_the_most_useful_keys_come_first(stocked, width, shown):
+    async with opened(stocked, (width, 40)) as pilot:
+        assert keys(pilot) == shown
+
+
+async def test_undo_is_shown_while_there_is_something_to_undo(stocked):
+    async with opened(stocked) as pilot:
+        await pilot.press("7")
+        await pick(pilot, "mine")
+        assert "u undo" not in keys(pilot)
+        await ask(pilot)
+        await confirm(pilot)
+        assert "t move to Trash u undo" in keys(pilot)
+        await pilot.press("u")
+        await ready(pilot)
+        assert "u undo" not in keys(pilot)
+
+
+async def test_plugins_show_how_to_turn_one_off(home):
+    home.plugin("p@m", [("user", None)])
+    async with opened(home) as pilot:
+        assert "turn off" not in keys(pilot)
+        await pilot.press("3")
+        assert "o turn off or on" in keys(pilot)
+
+
+async def test_a_project_shows_how_to_remove_what_is_in_it(stocked):
+    async with opened(stocked) as pilot:
+        await pilot.press("5")
+        await go_to(pilot, "old-bot")
+        await pilot.press("enter")
+        await ready(pilot)
+        assert keys(pilot).startswith("space pick t move to Trash enter open p read") and keys(pilot).endswith(
+            "esc back"
+        )

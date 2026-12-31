@@ -198,8 +198,10 @@ class ProjectScreen(Browser[set[str]]):
         text = Text.assemble((f"{len(picked)} picked", "bold"), f" in {self.project.name}")
         text.append(f"     {size_text(size)} to free" if size else "")
         self.query_one(PickedBar).add_up(p, text if picked else None, "t  move to Trash")
-        keys = [("↑↓", "move"), ("space", "pick"), ("enter", "open"), ("p", "read"), ("k", "keep"), ("/", "search")]
-        keys += [("a", "pick what's shown"), ("s", "sort"), ("?", "all keys"), ("esc", "back")]
+        keys = [("space", "pick"), ("t", "move to Trash")]
+        keys += [("u", "undo")] if self.app.mover.can_undo else []
+        keys += [("enter", "open"), ("p", "read"), ("/", "search"), ("k", "keep"), ("a", "pick what's shown")]
+        keys += [("?", "all keys"), ("s", "sort"), ("esc", "back")]
         self.query_one(KeyBar).show(p, keys)
 
     def details(self) -> RenderableType:

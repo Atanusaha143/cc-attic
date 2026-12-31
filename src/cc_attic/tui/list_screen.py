@@ -327,9 +327,13 @@ class ListScreen(Browser[None]):
         text = Text.assemble((f"{count} picked", "bold"), f"     {size_text(size)} to free" if size else "")
         text.append(f"     {tokens}" if (tokens := tokens_text(whole, "fewer ")) else "")
         self.query_one(PickedBar).add_up(p, text if count else None, "t  move to Trash")
-        keys = [("↑↓", "move"), ("←→", "shelf"), ("space", "pick"), ("k", "keep"), ("/", "search"), ("z", "Trash")]
+        keys = [("space", "pick"), ("t", "move to Trash")]  # the most useful first: a small window drops the others
+        keys += [("u", "undo")] if self.app.mover.can_undo else []
+        keys += [("enter", "open")]
+        keys += [("o", "turn off or on")] if SHELVES[self.shelf][0] == "Plugins" else []
+        keys += [("←→", "shelf"), ("/", "search"), ("k", "keep"), ("z", "Trash"), ("q", "quit")]
         keys += [("i", "details")] if not self.is_wide() else []
-        keys += [("c", "scope"), ("g", "group"), ("s", "sort"), (",", "settings"), ("?", "all keys")]
+        keys += [("n", "note"), ("s", "sort"), (",", "settings"), ("?", "all keys")]
         self.query_one(KeyBar).show(p, keys)
 
     def details(self) -> RenderableType:
