@@ -282,6 +282,10 @@ ModalScreen { align: center middle; background: $attic-bg 70%; }
     width: 76; max-width: 92%; height: auto; max-height: 90%; background: $attic-panel; padding: 1 3;
     border-left: thick $attic-accent;
 }
+.wide { width: 100; }
+.wide ItemList { height: auto; background: $attic-panel; padding: 1 0 0 0; }
+.choices { height: 2; padding-top: 1; }
+.choice { width: auto; margin-right: 2; }
 .gap { padding-top: 1; }
 .hint { color: $attic-dim; }
 .tall { width: 100; height: 90%; }

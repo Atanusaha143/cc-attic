@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 from rich.console import RenderableType
 from rich.table import Table
@@ -15,6 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Static
 from textual.widgets.option_list import Option
 
+from cc_attic.files import Unreadable
 from cc_attic.settings import SETTINGS, Setting, parse
 from cc_attic.store import Store
 from cc_attic.tui.look import Card, ItemList, Palette
@@ -130,9 +132,9 @@ class SettingsDialog(ModalScreen[bool]):
         value = self._store.settings[setting.key]
         if setting.choices:
             after = setting.choices[(setting.choices.index(value) + 1) % len(setting.choices)]
-            self._store.set(setting.key, after)
-            self._recolour()
-            self._draw()
+            if self._save(setting.key, after):
+                self._recolour()
+                self._draw()
             return
         self._editing = setting
         field = self.query_one(Input)
@@ -153,9 +155,18 @@ class SettingsDialog(ModalScreen[bool]):
         except ValueError as error:
             self._say(str(error), problem=True)
             return
-        self._changed |= value != self._store.settings[setting.key]
-        self._store.set(setting.key, value)
-        self._stop_editing()
+        before = self._store.settings[setting.key]
+        if self._save(setting.key, value):
+            self._changed |= value != before
+            self._stop_editing()
+
+    def _save(self, key: str, value: Any) -> bool:
+        try:
+            self._store.set(key, value)
+        except (Unreadable, OSError):
+            self._say("It can't be saved. The file settings.json in ~/.cc-attic has to be repaired first", problem=True)
+            return False
+        return True
 
     def _stop_editing(self) -> None:
         self._editing = None

@@ -13,11 +13,11 @@ from typing import Any
 
 from cc_attic.describe import describe_chats
 from cc_attic.env import Env
-from cc_attic.files import Unreadable, clean, disk_size, is_missing, read_dict, read_json, read_jsonl, walk
+from cc_attic.files import Unreadable, clean, disk_size, is_missing, parse_time, read_dict, read_json, read_jsonl, walk
 from cc_attic.model import Item, Kind, Use
 from cc_attic.scan.parts import PROTECTED, chat_paths
 from cc_attic.scan.projects import all_data_folders, encode, missing_state, opened_folders, root_of, same_name
-from cc_attic.usage import Session, Usage, modified, newest_change, parse_time, running
+from cc_attic.usage import Session, Usage, modified, newest_change, running
 
 # Whether Claude Code copes with a job folder that was moved away and put back. Not tested yet, so jobs stay locked.
 JOBS_CAN_MOVE = False
@@ -29,7 +29,7 @@ def _number(version: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", version))
 
 
-def _versions(env: Env) -> list[Item]:
+def versions(env: Env) -> list[Item]:
     try:
         found = sorted((p for p in env.versions_dir.iterdir() if p.name[:1].isdigit()), key=lambda p: _number(p.name))
     except OSError:
@@ -139,7 +139,7 @@ def _pasted_and_used(env: Env) -> set[str] | None:
     return {str(p.get("contentHash")) for p in pasted if isinstance(p, dict)}
 
 
-def _caches(env: Env, limit: datetime) -> list[Item]:
+def caches(env: Env, limit: datetime) -> list[Item]:
     used = _pasted_and_used(env)
     before = min([limit, *_started(env)])
     rows = [
@@ -208,9 +208,9 @@ def scan_data(
     env: Env, usage: Usage, projects: Sequence[Item], settings: Mapping[str, Any], now: datetime
 ) -> list[Item]:
     return [
-        *_versions(env),
+        *versions(env),
         *_jobs(env, usage),
-        *_caches(env, now - timedelta(days=settings["data_days"])),
+        *caches(env, now - timedelta(days=settings["data_days"])),
         *_orphan_chats(env, usage, projects),
         *_memory_left_behind(env, usage, projects),
     ]

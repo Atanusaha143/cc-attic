@@ -52,6 +52,7 @@ def _row(item: Item, include_prompts: bool) -> dict[str, Any]:
         "size": item.size,
         "last_used": item.use.last.isoformat() if item.use and item.use.last else None,
         "uses": item.use.count if item.use else 0,
+        "signs": [{"what": s.what, "last": s.last.isoformat() if s.last else None} for s in item.signs],
         "suggested": item.suggested,
         "reason": item.reason,
         "lock": item.lock,

@@ -9,16 +9,18 @@ from rich.text import Text
 from textual.binding import Binding
 from textual.widgets import Static
 
-from cc_attic.facts import EVERYWHERE, only_copy, plural, tokens_text
+from cc_attic.facts import EVERYWHERE, full_name, leftover_size, only_copy, plural, sentence, tokens_text
 from cc_attic.files import clean
-from cc_attic.inventory import HAS_USE, Inventory, apply_marks, judge
+from cc_attic.inventory import HAS_USE, Inventory, apply_marks, drop, judge
 from cc_attic.model import Item, Kind, Scope
 from cc_attic.report import KINDS, SCOPES
+from cc_attic.scan.plugins import sum_up
 from cc_attic.tui.browser import Browser, Keys, Row, pickable, units
 from cc_attic.tui.details import about_group, about_item, can_be_used
 from cc_attic.tui.dialogs import NoteDialog, SettingsDialog
 from cc_attic.tui.look import LOCKED, NOT_PICKED, PARTLY, Card, HeaderBar, KeyBar, PickedBar, headline, spread
 from cc_attic.tui.project_screen import ProjectScreen
+from cc_attic.tui.trash_screen import TrashScreen
 from cc_attic.words import size_text, span
 
 SKILL_KINDS = (Kind.SKILL, Kind.AGENT, Kind.COMMAND)
@@ -41,6 +43,10 @@ KEYS: Keys = [
     ("1 to 7", "go to a shelf", tuple("1234567")),
     ("space", "pick or unpick. On a group: everything in it", ("space",)),
     ("enter", "open a project or a plugin, or fold a group", ("enter",)),
+    ("t", "move what you picked to the Trash. It asks first", ("t",)),
+    ("u", "undo the last move", ("u",)),
+    ("z", "open the Trash", ("z",)),
+    ("o", "turn a plugin off, or on again. It asks first", ("o",)),
     ("i", "all details", ("i",)),
     ("k", "keep it, so it's never suggested. Again: stop keeping it", ("k",)),
     ("K", "show only what you keep", ("K",)),
@@ -71,6 +77,8 @@ class ListScreen(Browser[None]):
         Binding("left", "next_shelf(-1)", show=False),
         Binding("right", "next_shelf(1)", show=False),
         Binding("k", "keep", show=False),
+        Binding("o", "turn", show=False),
+        Binding("z", "open_trash", show=False),
         Binding("K", "only_kept", show=False),
         Binding("n", "note", show=False),
         Binding("comma", "settings", show=False),
@@ -221,6 +229,8 @@ class ListScreen(Browser[None]):
         state = Text(item.state if item.state != "on" else "", p.dim)
         if inside := self.inside.get(item.id):
             state = Text(f"{len(inside)} picked inside", p.accent)
+        elif item.extra.get("only_parts") and (unused := item.extra.get("unused")):
+            state = Text(f"{plural(len(unused), 'unused file')} inside, {size_text(leftover_size(item))}", p.accent)
         elif only_copy(item) and not item.lock:
             state = Text("may be the only copy", p.risk)
         return Card(
@@ -249,9 +259,9 @@ class ListScreen(Browser[None]):
 
     def _show_header(self) -> None:
         p, items = self.palette, self.inv.items if self.inv else []
-        right = Text()
-        if self._busy:
-            right.append(f"{self._busy}... ", p.dim)
+        right, busy = Text(), sentence(self.app.mover.busy).rstrip(".") if self.app.mover.busy else self._busy
+        if busy:
+            right.append(f"{busy}... ", p.dim)
         elif self.app.size.width >= 84:
             size = sum(i.size or 0 for i in items if not _inside_project(i))
             cost = sum(i.cost or 0 for i in items if i.scope in EVERYWHERE and i.state != "off")
@@ -271,12 +281,15 @@ class ListScreen(Browser[None]):
             side.append("\n" if number in (1, EVERYTHING) else "")
             side.append_text(spread(22, Text(f"{'▌' if here else ' '} {name}", style), count))
             side.append("\n")
+        count = Text(f"{self.app.mover.count} " if self.app.mover.count else "", p.dim)
+        side.append("\n")
+        side.append_text(spread(22, Text("  Trash", p.fg), count))
         self.query_one("#side", Static).update(side)
 
     def _show_say(self) -> None:
         p, items = self.palette, self.shown_items()
         left = [i for i in items if i.suggested]
-        size, tokens = sum(i.size or 0 for i in left), tokens_text(left)
+        size, tokens = sum(map(leftover_size, left)), tokens_text(left)
         more = [SCOPES[self.scope_filter]] if self.scope_filter and not self.search else []
         more += [f"by {self.sort_by}"] if self.sort_by != SORTS[0] else []
         if self.inv is None:
@@ -313,8 +326,8 @@ class ListScreen(Browser[None]):
                 whole.append(item)
         text = Text.assemble((f"{count} picked", "bold"), f"     {size_text(size)} to free" if size else "")
         text.append(f"     {tokens}" if (tokens := tokens_text(whole, "fewer ")) else "")
-        self.query_one(PickedBar).add_up(p, text if count else None)
-        keys = [("↑↓", "move"), ("←→", "shelf"), ("space", "pick"), ("k", "keep"), ("/", "search")]
+        self.query_one(PickedBar).add_up(p, text if count else None, "t  move to Trash")
+        keys = [("↑↓", "move"), ("←→", "shelf"), ("space", "pick"), ("k", "keep"), ("/", "search"), ("z", "Trash")]
         keys += [("i", "details")] if not self.is_wide() else []
         keys += [("c", "scope"), ("g", "group"), ("s", "sort"), (",", "settings"), ("?", "all keys")]
         self.query_one(KeyBar).show(p, keys)
@@ -370,11 +383,72 @@ class ListScreen(Browser[None]):
         screen = ProjectScreen(project, inv, picked)
 
         def closed(chosen: set[str] | None) -> None:
+            project = next((i for i in self.inv.items if i.id == screen.project.id), None) if self.inv else None
+            if project is None:  # it went to the Trash from there
+                self.rebuild()
+                return
             self.selected = self.selected - {project.id} | ({project.id} & (chosen or set()))
-            self.inside[project.id] = [i for i in screen.picked_items() if i is not project]
+            self.inside[project.id] = [i for i in screen.picked_items() if i.id != project.id]
+            if screen.groups:
+                project.extra["unused"] = screen.unused()
             self.marks_changed([project])
 
         self.app.push_screen(screen, closed)
+
+    # moving to the Trash, and turning plugins off
+
+    def picked_things(self) -> list[Item]:
+        whole = [u for i in (self.inv.items if self.inv else ()) for u in units(i) if u.id in self.selected]
+        return whole + [part for parts in self.inside.values() for part in parts]
+
+    def drop(self, gone: set[str]) -> None:
+        """Takes away what was moved."""
+        if self.inv:
+            drop(self.inv, gone)
+            there = {i.id for i in self.inv.items}
+            self.inside = {k: [i for i in v if i.id not in gone] for k, v in self.inside.items() if k in there}
+        self.selected -= gone
+        self.rebuild()
+
+    def say_moving(self) -> None:
+        self._show_header()
+        self._show_side()
+
+    def action_open_trash(self) -> None:
+        self.app.push_screen(TrashScreen(), lambda _: self.rebuild())
+
+    def turned(self, install: Item, state: str) -> None:
+        """A plugin was turned on or off."""
+        for item in self.inv.items if self.inv else ():
+            if install in item.children and self.inv:
+                install.state = state
+                sum_up(item)
+                judge(self.inv, item)
+        self.rebuild()
+
+    def action_turn(self) -> None:
+        row = self.current
+        item = row.item if row else None
+        if self.app.read_only:
+            self.app.mover.allowed()  # says why
+            return
+        if item is None or item.kind is not Kind.PLUGIN or item.extra.get("missing_folders"):
+            self.notify("Go to a plugin first.", title="Only plugins can be turned off here")
+            return
+        if len(item.children) > 1:
+            self.notify("Open it with enter and choose one.", title=f"It has {len(item.children)} installs")
+            return
+        install = item.children[0] if item.children else item
+        if install.scope is Scope.CLAUDE_AI or install.extra.get("stale"):
+            self.notify("It isn't installed on this computer.", title="It can't be turned off here")
+            return
+        self.app.mover.turn(install, clean(full_name(install)).replace("  ", " "))
+
+    def toggle(self) -> bool:
+        changed, row = super().toggle(), self.current
+        if changed and row and row.id in self.selected and row.item and row.item.extra.get("only_parts"):
+            self.notify("Press enter to pick only its unused files.", title="The whole project is picked")
+        return changed
 
     def pick(self, ids: set[str], off: bool) -> None:
         super().pick(ids, off)
@@ -404,8 +478,8 @@ class ListScreen(Browser[None]):
             return
         chosen = [row.item] if row.item else list(row.members)
         on = not all(i.kept for i in chosen)
-        for item in chosen:
-            self.app.store.keep(item.id, on, item.extra.get("identity"))
+        if not self.saved(lambda: [self.app.store.keep(i.id, on, i.extra.get("identity")) for i in chosen]):
+            return
         self.marks_changed([row.parent] if row.parent else chosen)
         if on:
             self.notify("It won't be suggested again. Press K to see what you keep.", title="Kept")
@@ -426,8 +500,7 @@ class ListScreen(Browser[None]):
             return
 
         def save(note: str | None) -> None:
-            if note is not None:
-                self.app.store.note(item.id, note, item.extra.get("identity"))
+            if note is not None and self.saved(lambda: self.app.store.note(item.id, note, item.extra.get("identity"))):
                 self.marks_changed([row.parent or item])
 
         self.app.push_screen(NoteDialog(self.palette, clean(item.name, 40), item.note), save)

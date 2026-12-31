@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -201,3 +202,160 @@ def test_tool_output_is_found_while_looking_for_the_newest_file(home):
     home.write_file(inner / "graphify-out/y")
     home.write_file(p / "node_modules/graphify-out/z")
     assert only(i for i in scan(home) if i.path == p).extra["output"] == [(p / "sub/graphify-out", NOW - 100 * DAY)]
+
+
+# what depends on a folder, however it's written
+
+
+@pytest.fixture
+def app(home):
+    home.link("dev", home.at("Developer"))
+    return home.repo("Developer/My App", files={"server.py": "x"})
+
+
+@pytest.mark.parametrize("path", ["dev/My App/server.py", "dev/My App/gone.py", "Developer/My App"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{}", "python {} --port 1", "FILE={};run", "'{}'", "sqlite:///{}", "file://{}", "-I{}", "/{}",
+        "${{TOOL:-{}}}", "[[ -d {}]]", "{}?mode=ro", "{}#part",
+    ],
+)  # fmt: skip
+def test_a_folder_reached_another_way_is_recognised(home, app, path, text):
+    home.claude_json(mcpServers={"own": {"command": text.format(home.root / path)}})
+    assert runs_from(home.env, app) == ["an MCP server runs from here"]
+
+
+def test_a_folder_written_in_other_case_is_recognised_where_the_disk_ignores_case(home, app):
+    other = str(app).replace("Developer/My App", "developer/my app")
+    if not os.path.exists(other):
+        pytest.skip("this disk tells upper and lower case apart")
+    home.claude_json(mcpServers={"own": {"command": f"{other}/server.py"}})
+    assert runs_from(home.env, app) == ["an MCP server runs from here"]
+
+
+def test_a_folder_that_only_starts_the_same_is_not_recognised(home, app):
+    home.write_file("Developer/My App two/x")
+    home.claude_json(mcpServers={"own": {"command": f"{app} two/x"}})
+    assert runs_from(home.env, app) == []
+
+
+@pytest.mark.parametrize("file", [".mcp.json", ".claude/settings.json", ".claude/settings.local.json"])
+def test_what_another_project_runs_from_here(home, app, file):
+    other = home.repo("Developer/other")
+    home.claude_json(projects={str(other): {}, str(app): {}})
+    part = {"command": f"{app}/server.py"}
+    setup = {"mcpServers": {"x": part}} if file == ".mcp.json" else {"hooks": {"Stop": [part]}}
+    home.write_file(other / file, json.dumps(setup))
+    assert len(runs_from(home.env, app)) == 1
+    home.write_file(app / file, json.dumps(setup))
+    (other / file).unlink()
+    assert runs_from(home.env, app) == []  # its own setup goes along with it
+
+
+@pytest.mark.parametrize(
+    "link", ["settings.json", "CLAUDE.md", "keybindings.json", "hooks", "hooks/check.sh", "projects/-x/memory"]
+)
+def test_what_claude_code_itself_links_to(home, app, link):
+    home.link(f".claude/{link}", home.write_file(app / "claude/file", "{}"))
+    assert runs_from(home.env, app) == ["Claude Code's own files are linked from here"]
+
+
+def test_claude_json_that_is_a_link(home, app):
+    home.link(".claude.json", home.write_file(app / "claude.json", "{}"))
+    assert runs_from(home.env, app) == ["Claude Code's own files are linked from here"]
+
+
+@pytest.mark.parametrize("start", ['"$HOME"', "'$HOME'", '"${HOME}"', "$HOME", "~"])
+def test_the_home_folder_in_quotes(home, app, start):
+    home.settings(hooks={"Stop": [{"hooks": [{"type": "command", "command": start + "/Developer/My\\ App/x.sh"}]}]})
+    assert runs_from(home.env, app) == ["a hook or status line runs from here"]
+
+
+def test_an_address_with_escaped_spaces(home, app):
+    home.claude_json(mcpServers={"own": {"command": "node", "args": [(app / "server.py").as_uri()]}})
+    assert runs_from(home.env, app) == ["an MCP server runs from here"]
+
+
+@pytest.mark.parametrize("key", ["apiKeyHelper", "otelHeadersHelper", "env"])
+def test_every_setting_that_names_a_file(home, app, key):
+    home.settings(**{key: {"X": f"{app}/server.py"} if key == "env" else f"{app}/server.py"})
+    assert runs_from(home.env, app) == ["a setting names something in here"]
+
+
+@pytest.mark.parametrize("key", ["permissions", "sandbox", "autoMode"])
+def test_what_is_only_allowed_does_not_depend_on_it(home, app, key):
+    home.settings(**{key: {"allow": [f"Read({app}/**)", str(app)]}})
+    assert runs_from(home.env, app) == []
+
+
+@pytest.mark.parametrize(
+    ("link", "why"),
+    [
+        ("commands/a/b/c.md", "a command is linked from here"),
+        ("skills/x/refs/deep/y.md", "a skill is linked from here"),
+        ("agents/a/b/c.md", "an agent is linked from here"),
+        ("hooks/a/b/c.sh", "Claude Code's own files are linked from here"),
+        ("projects/-x/memory/a.md", "Claude Code's own files are linked from here"),
+    ],
+)
+def test_links_at_any_depth(home, app, link, why):
+    home.link(f".claude/{link}", home.write_file(app / "claude/file", "{}"))
+    assert runs_from(home.env, app) == [why]
+
+
+@pytest.mark.parametrize("link", [".claude/skills/x", ".claude/commands/a/b.md", "CLAUDE.md", ".mcp.json"])
+def test_what_another_project_links_to(home, app, link):
+    other = home.repo("Developer/other")
+    home.claude_json(projects={str(other): {}, str(app): {}})
+    home.link(f"Developer/other/{link}", home.write_file(app / "shared/file", "{}"))
+    assert runs_from(home.env, app) == ["another project's setup is linked from here"]
+    (other / link).unlink()
+    home.link(f"Developer/My App/{link}", app / "shared/file")
+    assert runs_from(home.env, app) == []  # its own links go along with it
+
+
+@pytest.mark.parametrize("start", ['"$CLAUDE_PROJECT_DIR"', "${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"])
+def test_a_hook_that_starts_from_another_project(home, app, start):
+    other = home.repo("Developer/other")
+    home.claude_json(projects={str(other): {}, str(app): {}})
+    command = start + "/../My\\ App/server.py"
+    home.settings(other, hooks={"Stop": [{"hooks": [{"type": "command", "command": command}]}]})
+    assert runs_from(home.env, app) == ["a hook or status line runs from here"]
+
+
+def test_files_that_a_claude_md_reads(home, app):
+    reads = ["a CLAUDE.md file reads something in here"]
+    memory = home.write_file(".claude/CLAUDE.md", f"My work is in {app}. Mail me@example.com\n")
+    assert runs_from(home.env, app) == []  # naming a folder isn't reading from it
+    memory.write_text("Always follow @~/Developer/My\\ App/server.py\n")
+    assert runs_from(home.env, app) == reads
+    memory.write_text("@more/rules.md\n")
+    home.write_file(".claude/more/rules.md", f"@{str(app).replace(' ', chr(92) + ' ')}/server.py @../CLAUDE.md\n")
+    assert runs_from(home.env, app) == reads
+    memory.unlink()
+    other = home.repo("Developer/other")
+    home.claude_json(projects={str(other): {}})
+    home.write_file(other / "CLAUDE.md", "- @../My\\ App/server.py\n")
+    assert runs_from(home.env, app) == reads
+
+
+@pytest.mark.parametrize("server", [True, False])
+def test_a_program_that_is_only_named(home, app, monkeypatch, server):
+    (app / "server.py").chmod(0o755)
+    home.link("bin/my-server", app / "server.py")
+    monkeypatch.setenv("PATH", f"{home.at('bin')}:{os.environ['PATH']}")
+    if server:
+        home.claude_json(mcpServers={"own": {"command": "my-server"}})
+    else:
+        home.settings(hooks={"Stop": [{"hooks": [{"type": "command", "command": "cd /tmp && my-server --fast"}]}]})
+    assert runs_from(home.env, app) == [
+        "an MCP server runs from here" if server else "a hook or status line runs from here"
+    ]
+
+
+def test_a_standard_folder_in_another_spelling_is_never_listed(home):
+    home.write_file("Documents/CLAUDE.md")
+    if not home.at("documents").exists():
+        pytest.skip("this disk tells upper and lower case apart")
+    assert names(scan(home, extra_places=[str(home.at("documents"))])) == set()

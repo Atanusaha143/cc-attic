@@ -175,3 +175,15 @@ async def test_a_mark_follows_a_project_that_moves(home):
     async with opened(home) as pilot:
         await pilot.press("5")
         assert [i.kept for i in pilot.app.main.shown_items() if i.name == "new-place"] == [True]
+
+
+async def test_settings_that_cannot_be_saved_say_so(two):
+    path = two.write_file(".cc-attic/settings.json", "{")
+    async with opened(two, (130, 50)) as pilot:
+        await pilot.press("comma")
+        for name, value in (("skill-days", "5"), ("colours", "")):
+            await change(pilot, name, value)
+            assert "It can't be saved" in on_screen(pilot)
+            await pilot.press("escape")
+            await pilot.press("comma") if not isinstance(pilot.app.screen, SettingsDialog) else None
+        assert path.read_text() == "{" and pilot.app.store.settings["skill_days"] == 90

@@ -24,3 +24,11 @@ def test_short_report_options(full_home, capsys):
 def test_set_is_short_for_settings(home, capsys):
     assert out(capsys, home, "set") == out(capsys, home, "settings")
     assert "180 -> 90" in out(capsys, home, "set", "project-days", "90")
+
+
+def test_settings_that_cannot_be_read_are_not_replaced(home, capsys):
+    path = home.write_file(".cc-attic/settings.json", '{"trash_days": 365,}')
+    assert main(["set", "project-days", "90"]) == 2
+    assert "settings.json can't be read" in capsys.readouterr().err and path.read_text() == '{"trash_days": 365,}'
+    main(["set"])
+    assert "settings.json can't be read" in capsys.readouterr().err

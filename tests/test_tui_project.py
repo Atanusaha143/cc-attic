@@ -262,3 +262,83 @@ async def test_browsing_changes_nothing_outside_the_apps_own_folder(shop):
             await pilot.press("escape")
         await ready(pilot)
     assert snapshot(shop.root) == before
+
+
+@pytest.fixture
+def dusty(home):
+    """A project in use, with old files in it."""
+    app = home.repo("w/dusty")
+    home.write(app, "specs/old-one.md", "specs/old-two.md", "specs/fresh.md", "graphify-out/graph.json")
+    for name in ("specs/old-one.md", "specs/old-two.md", "graphify-out/graph.json"):
+        set_mtime(app / name, NOW - 120 * DAY)
+    for name in ("specs/fresh.md", "main.txt"):
+        set_mtime(app / name, NOW - DAY)
+    home.session(app)
+    return home
+
+
+async def test_a_project_in_use_shows_what_is_unused_inside(dusty):
+    async with opened(dusty) as pilot:
+        await go_to(pilot, "dusty")
+        text = list_text(pilot)
+        assert "3 unused files inside" in text and "only copy" not in text
+        assert "2 documents not used for 90 days or more" in plain(pilot.app.main.details(), 200)
+        await pilot.press("space")
+        assert "enter" in said(pilot) and "whole project" in said(pilot).lower()
+
+
+async def test_only_the_unused_part_counts_as_a_leftover(dusty):
+    dusty.write_file("w/dusty/large.bin", "x" * 5_000_000)
+    async with opened(dusty) as pilot:
+        assert "5 MB" not in str(pilot.app.main.query_one("#say").render())
+
+
+async def test_unused_files_can_be_shown_and_picked_together(dusty):
+    async with opened(dusty) as pilot:
+        await go_to(pilot, "dusty")
+        await pilot.press("enter")
+        await ready(pilot)
+        screen = pilot.app.screen
+        assert "3 files look unused" in on_screen(pilot)
+        assert "2 unused" in list_text(pilot)
+        assert not screen.selected
+        await pilot.press("o")
+        assert {r.name for r in screen.rows if r.item} == {"old-one.md", "old-two.md", "graphify-out"}
+        await pilot.press("a")
+        assert {i.name for i in screen.picked_items()} == {"old-one.md", "old-two.md", "graphify-out"}
+        await pilot.press("escape")
+        assert pilot.app.screen is screen
+        assert "Whole project folder" in {r.name for r in screen.rows}
+        await pilot.press("escape")
+        assert pilot.app.screen is pilot.app.main
+        assert "3 picked inside" in list_text(pilot)
+
+
+async def test_keeping_the_unused_files_ends_the_suggestion(dusty):
+    async with opened(dusty) as pilot:
+        await go_to(pilot, "dusty")
+        await pilot.press("enter")
+        await ready(pilot)
+        await pilot.press("o")
+        for name in ("group:specs", "group:output"):
+            if any(r.id == name for r in pilot.app.screen.rows):
+                await go_to(pilot, name)
+                await pilot.press("k")
+        assert "Nothing here looks unused" in list_text(pilot)
+        await pilot.press("escape", "escape")
+        assert not next(i for i in pilot.app.main.inv.items if i.name == "dusty").suggested
+
+
+async def test_details_show_every_sign_of_use(dusty):
+    dusty.terminal((40, "cat ~/w/dusty/specs/old-one.md"), (300, "ls"))
+    async with opened(dusty) as pilot:
+        await go_to(pilot, "dusty")
+        text = plain(pilot.app.main.details())
+        assert "Signs of use" in text and "Newest file" in text and "yesterday" in text
+        await pilot.press("enter")
+        await ready(pilot)
+        await pilot.press("o")
+        await go_to(pilot, "old-two.md")
+        text = plain(pilot.app.screen.details())
+        assert "Opened by Claude" in text and "not since" in text
+        assert "old-one.md" not in {r.name for r in pilot.app.screen.rows}  # the user read it 40 days ago

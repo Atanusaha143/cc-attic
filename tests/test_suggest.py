@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from cc_attic.model import Item, Kind, Use
+from cc_attic.model import Item, Kind, Sign, Use
 from cc_attic.scan.projects import Missing
 from cc_attic.store import DEFAULTS
 from cc_attic.suggest import suggest
@@ -39,6 +39,14 @@ def mcp(uses, first_seen, last=None):
 def project(last, copies=0, **extra):
     base = {"copies": [Path("/c")] * copies, "runs": [], "repo": None, "inside": [], "output": []}
     return _item(Kind.PROJECT, last=last, extra=base | extra)
+
+
+def doc(changed, opened=None, name="old.md"):
+    last = min(d for d in (changed, opened) if d is not None)
+    item = _item(
+        Kind.DOC, last=last, age=changed, signs=[Sign("Changed", _ago(changed)), Sign("Opened", _ago(opened), NOW)]
+    )
+    return replace(item, name=name)
 
 
 def job(days, pinned=False, reason=""):
@@ -91,6 +99,14 @@ def orphan(state):
         (orphan(Missing.GONE), 33, True),
         (orphan(Missing.MOVED), 33, False),
         (orphan(Missing.CANT_TELL), 33, False),
+        (project(last=5, unused=[_item(Kind.DOC)]), 33, True),
+        (doc(changed=90), 33, True),
+        (doc(changed=89), 33, False),
+        (doc(changed=400, opened=80), 33, False),
+        (doc(changed=400, opened=95), 33, True),
+        (doc(changed=400, name="README.md"), 33, False),
+        (_item(Kind.OUTPUT, age=90), 33, True),
+        (_item(Kind.OUTPUT, age=89), 33, False),
         (_item(Kind.VERSION), 33, True),
         (_item(Kind.CACHE), 33, True),
         (_item(Kind.MARKETPLACE), 33, True),
@@ -115,6 +131,12 @@ def test_wording():
     assert reason(plugin(uses=2, tokens=8877, age=40)) == "2 uses in 33 days, 8,877 tokens in every session"
     assert reason(plugin(uses=0, tokens=2806, age=40, hooks=True)) == (
         "no use in 33 days, 2,806 tokens in every session. Its hook also runs by itself"
+    )
+    assert reason(doc(changed=120)) == "not changed for 120 days, and not opened by Claude in the 33 days on record"
+    assert reason(doc(changed=120, opened=100)) == "not changed or opened for 100 days"
+    both = project(last=5, unused=[_item(Kind.OUTPUT, age=100), _item(Kind.DOC), _item(Kind.DOC)])
+    assert reason(both) == (
+        "has tool output that hasn't changed for 100 days and 2 documents not used for 90 days or more"
     )
     assert reason(orphan(Missing.CANT_TELL)) == "can't tell what happened to this project"
     assert reason(job(days=60, reason="waiting for you since Nov 1")) == "waiting for you since Nov 1"

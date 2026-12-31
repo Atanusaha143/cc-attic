@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
@@ -16,6 +16,7 @@ from textual.widgets import Input, Static
 from textual.widgets.option_list import Option
 
 from cc_attic.facts import why_locked
+from cc_attic.files import Unreadable
 from cc_attic.model import Item
 from cc_attic.tui.dialogs import TextDialog, key_table
 from cc_attic.tui.look import (
@@ -70,6 +71,8 @@ class Browser(Screen[Result]):
     PLACEHOLDER = "Search. enter: go to the list, esc: clear"
     BINDINGS = [
         Binding("space", "pick", show=False),
+        Binding("t", "trash", show=False),
+        Binding("u", "undo", show=False),
         Binding("i", "details", show=False),
         Binding("slash", "search", show=False),
         Binding("escape", "back", show=False),
@@ -235,6 +238,16 @@ class Browser(Screen[Result]):
     def pick(self, ids: set[str], off: bool) -> None:
         self.selected = self.selected - ids if off else self.selected | ids
 
+    def saved(self, change: Callable[[], object]) -> bool:
+        """Saves a mark or a note, or says why that didn't work."""
+        try:
+            change()
+        except (Unreadable, OSError) as error:
+            why = error.strerror if isinstance(error, OSError) else "marks.json can't be read. Repair or delete it"
+            self.notify(f"{why or type(error).__name__}.", title="Not saved", severity="warning", markup=False)
+            return False
+        return True
+
     def marks_changed(self, items: Iterable[Item]) -> None:
         """Called after keep marks or notes changed."""
         raise NotImplementedError
@@ -264,6 +277,21 @@ class Browser(Screen[Result]):
 
     def action_help(self) -> None:
         self.app.push_screen(TextDialog(key_table(self.palette, [(key, what) for key, what, _ in self.KEYS])))
+
+    # moving to the Trash
+
+    def picked_things(self) -> list[Item]:
+        raise NotImplementedError
+
+    def after_moving(self) -> None:
+        """Called when something was moved or put back."""
+
+    def action_trash(self) -> None:
+        if self.app.inv:
+            self.app.mover.ask(self.picked_things(), self.app.inv, self.after_moving)
+
+    def action_undo(self) -> None:
+        self.app.mover.undo(self.after_moving)
 
     # search
 

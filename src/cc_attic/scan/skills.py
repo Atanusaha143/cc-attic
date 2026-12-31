@@ -15,10 +15,10 @@ from typing import Any
 import yaml
 
 from cc_attic.env import Env
-from cc_attic.files import Unreadable, clean, read_dict, read_text
+from cc_attic.files import Unreadable, clean, parse_time, read_dict, read_text, walk
 from cc_attic.gitinfo import Owned, is_worktree, repo
 from cc_attic.model import Item, Kind, Scope
-from cc_attic.usage import Usage, modified, parse_time
+from cc_attic.usage import Usage, modified
 
 SYNCED = "remove it on claude.ai"
 MANAGED = "set by your organisation"
@@ -151,6 +151,14 @@ def _skills(base: Path, scope: Scope, project: Path | None, usage: Usage, lock: 
     return list(items.values())
 
 
+def _has_own_files(folder: Path) -> bool:
+    try:
+        found = [e for e in walk(folder, strict=True) if not e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return True
+    return any(not e.is_symlink() and e.name != ".DS_Store" for e in found)
+
+
 def _judge(item: Item, entry: Any) -> None:
     """Where it came from, and whether losing it would lose something."""
     path = item.path
@@ -161,13 +169,16 @@ def _judge(item: Item, entry: Any) -> None:
             item.extra["edited"] = folder_hash(Path(os.path.realpath(path))) != entry.get("skillFolderHash")
         except OSError:
             item.extra["edited"] = True
-    if item.extra["is_link"]:
+    if path.is_symlink():
         item.extra["only_copy"] = False
+    elif item.extra["is_link"]:  # only its SKILL.md is
+        item.extra["only_copy"] = _has_own_files(path)
     elif (path / ".git").exists():
         own = repo(path)
         item.extra["only_copy"] = bool(own and own.only_copy)
     else:
-        item.extra["only_copy"] = item.source is None or item.extra["edited"]
+        known = isinstance(entry, dict) and bool(entry.get("source"))  # being part of a pack says nothing
+        item.extra["only_copy"] = not known or item.extra["edited"]
 
 
 def _files(base: Path, kind: Kind, scope: Scope, project: Path | None, usage: Usage) -> list[Item]:
@@ -230,13 +241,30 @@ def _winners(items: list[Item]) -> None:
                 item.labels.append(f"Claude Code uses the {best} one instead")
 
 
-def scan_skills(env: Env, usage: Usage, projects: Sequence[Path]) -> list[Item]:
+def _skill_lock(env: Env) -> dict[str, Any]:
+    """What the skill installer recorded about each skill."""
     try:
-        lock = read_dict(env.agents_dir / ".skill-lock.json").get("skills")
+        found = read_dict(env.agents_dir / ".skill-lock.json").get("skills")
     except Unreadable:
-        lock = None
-    lock = lock if isinstance(lock, dict) else {}
-    user = _folder(env.claude_dir, Scope.USER, None, usage, lock)
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def judge_again(env: Env, item: Item) -> None:
+    """Whether a skill is an only copy, as it is on the disk now."""
+    if item.kind is Kind.SKILL:
+        _judge(item, _skill_lock(env).get(item.name) if item.scope is Scope.USER else None)
+
+
+def skills_inside(env: Env, folder: Path) -> list[str]:
+    """The user's skills that are only links into this folder. Without it they stop working."""
+    real = Path(os.path.realpath(folder))
+    found = [p for p in _folders(env.claude_dir / "skills") if p != folder]
+    return [p.name for p in found if Path(os.path.realpath(p / "SKILL.md")).is_relative_to(real)]
+
+
+def scan_skills(env: Env, usage: Usage, projects: Sequence[Path]) -> list[Item]:
+    user = _folder(env.claude_dir, Scope.USER, None, usage, _skill_lock(env))
     _mentions(user)
     managed = _folder(env.managed_dir / ".claude", Scope.ENTERPRISE, None, usage, {})
     for item in managed:

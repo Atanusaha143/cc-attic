@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 def size_text(size: int | None) -> str:
@@ -37,3 +37,8 @@ def span(when: datetime | None, now: datetime) -> str:
     if days < 14:
         return f"{days} days"
     return f"{days // 7} weeks" if days < 63 else f"{days // 30} months" if days < 730 else f"{days // 365} years"
+
+
+def days_left(expires: datetime, now: datetime) -> int:
+    """Whole days until then, counting the one that has begun. Zero or less once it's over."""
+    return -((now - expires) // timedelta(days=1))

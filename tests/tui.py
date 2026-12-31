@@ -10,9 +10,9 @@ from tests.fakehome import NOW, FakeHome
 
 
 @asynccontextmanager
-async def opened(home: FakeHome, size=(130, 40), wait=True):
+async def opened(home: FakeHome, size=(130, 40), wait=True, **options):
     """The running app, once everything has loaded."""
-    app = AtticApp(home.env, now=lambda: NOW)
+    app = AtticApp(home.env, now=lambda: NOW, **options)
     async with app.run_test(size=size) as pilot:
         if wait:
             await ready(pilot)
@@ -20,7 +20,10 @@ async def opened(home: FakeHome, size=(130, 40), wait=True):
 
 
 async def ready(pilot):
-    await pilot.app.workers.wait_for_complete()
+    """Waits until nothing runs in the background. One job can start the next, so waiting once isn't enough."""
+    while any(not worker.is_finished for worker in pilot.app.workers):
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
     await pilot.pause()
     pilot.app.main.flush()
     await pilot.pause()

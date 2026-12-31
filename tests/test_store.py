@@ -1,7 +1,11 @@
 import json
+import os
 import stat
 from datetime import timedelta
 
+import pytest
+
+from cc_attic.files import Unreadable
 from cc_attic.store import DEFAULTS, Store
 from tests.fakehome import DAY, NOW
 
@@ -61,7 +65,63 @@ def test_settings_keep_unknown_keys_out_and_defaults_in(home):
 
 def test_broken_file_is_set_aside(home):
     s = Store(home.env)
-    s.note("a", "x")
-    (home.env.attic_dir / "marks.json").write_text("{")
-    assert Store(home.env).mark_for("a") == (False, "")
-    assert (home.env.attic_dir / "marks.json.broken").exists()
+    s.first_seen("a", NOW)
+    s.save_seen()
+    (home.env.attic_dir / "seen.json").write_text("{")
+    assert Store(home.env).first_seen("a", NOW + DAY) == NOW + DAY
+    assert (home.env.attic_dir / "seen.json.broken").exists()
+
+
+@pytest.mark.parametrize("text", ["{half", "[]", '{"a": 1}'])
+def test_marks_that_cannot_be_read_are_left_alone(home, text):
+    Store(home.env).keep("a", True)
+    file = home.write_file(".cc-attic/marks.json", text)
+    s = Store(home.env)
+    assert s.marks_unreadable
+    with pytest.raises(Unreadable):
+        s.keep("b", True)
+    assert file.read_text() == text
+    file.unlink()
+    s.keep("b", True)
+    assert not s.marks_unreadable and Store(home.env).mark_for("b") == (True, "")
+
+
+def test_two_windows_keep_each_others_marks(home):
+    one, two = Store(home.env), Store(home.env)
+    two.keep("a", True)
+    one.keep("b", True)
+    assert Store(home.env).mark_for("a")[0] and Store(home.env).mark_for("b")[0]
+
+
+def test_a_log_that_cannot_be_written_stops_nothing(home):
+    (home.env.attic_dir / "log.jsonl").mkdir(parents=True)
+    Store(home.env).log("move", id="x")
+
+
+# settings that another window or a person changed
+
+
+def test_saving_one_setting_keeps_what_another_window_saved(home):
+    app = Store(home.env)
+    Store(home.env).set("trash_days", 365)
+    app.set("colours", "slate")
+    assert app.settings["trash_days"] == 365
+    assert json.loads((home.env.attic_dir / "settings.json").read_text()) == {"trash_days": 365, "colours": "slate"}
+
+
+def test_settings_that_cannot_be_read_are_left_alone(home):
+    path = home.write_file(".cc-attic/settings.json", '{"trash_days": 365,}')
+    s = Store(home.env)
+    assert s.period_unknown and s.settings["trash_days"] == 30
+    with pytest.raises(Unreadable):
+        s.set("colours", "slate")
+    assert path.read_text() == '{"trash_days": 365,}' and os.listdir(path.parent) == ["settings.json"]
+
+
+def test_a_period_that_makes_no_sense_is_kept_until_it_is_changed(home):
+    path = home.write_file(".cc-attic/settings.json", '{"trash_days": "never"}')
+    s = Store(home.env)
+    s.set("colours", "slate")
+    assert s.period_unknown and json.loads(path.read_text()) == {"trash_days": "never", "colours": "slate"}
+    s.set("trash_days", 0)
+    assert not s.period_unknown and json.loads(path.read_text()) == {"trash_days": 0, "colours": "slate"}

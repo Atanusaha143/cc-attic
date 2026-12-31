@@ -11,6 +11,7 @@ from pathlib import Path
 from cc_attic import __version__
 from cc_attic.claude_cli import ClaudeCli
 from cc_attic.env import Env
+from cc_attic.files import Unreadable
 from cc_attic.inventory import fill, scan
 from cc_attic.report import KINDS, render
 from cc_attic.settings import SETTINGS, find, parse
@@ -49,7 +50,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _settings(env: Env, name: str | None, words: list[str]) -> int:
-    store = Store(env)
+    store, file = Store(env), f"{env.short(env.attic_dir)}/settings.json"
     try:
         chosen = [find(name)] if name else list(SETTINGS)
         if words:
@@ -61,6 +62,11 @@ def _settings(env: Env, name: str | None, words: list[str]) -> int:
     except ValueError as error:
         print(error, file=sys.stderr)
         return 2
+    except Unreadable:
+        print(f"{file} can't be read. Repair or delete it first", file=sys.stderr)
+        return 2
+    if store.period_unknown:
+        print(f"{file} can't be read. Until that's repaired, the Trash deletes nothing by itself", file=sys.stderr)
     for setting in chosen:
         value = store.settings[setting.key]
         note = f" (default {setting.text(setting.default)})" if value != setting.default else ""

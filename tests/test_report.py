@@ -3,8 +3,10 @@ import json
 import pytest
 
 from cc_attic.cli import main
+from cc_attic.store import Store
+from cc_attic.trash import Trash
 from cc_attic.words import ago, day, size_text, span
-from tests.fakehome import DAY, NOW, SECRET, snapshot
+from tests.fakehome import DAY, NOW, SECRET, snapshot, tree_state
 
 
 @pytest.fixture
@@ -36,7 +38,8 @@ def test_json_keys(home, run):
     (row,) = json.loads(run(home, "--json"))
     assert row == {
         "id": "skill:user:x", "kind": "skill", "scope": "user", "name": "x", "path": str(home.claude / "skills/x"),
-        "project": None, "source": "a/b", "size": row["size"], "last_used": None, "uses": 0, "suggested": True,
+        "project": None, "source": "a/b", "size": row["size"], "last_used": None, "uses": 0,
+        "signs": [{"what": "Started as a skill", "last": None}], "suggested": True,
         "reason": "no use recorded", "lock": None, "labels": [], "cost": 3, "state": "", "what": "Does things",
     }  # fmt: skip
     assert row["size"] > 0
@@ -104,3 +107,11 @@ def test_every_line_says_what_it_belongs_to(home, run):
 )  # fmt: skip
 def test_span(days, text):
     assert span(NOW - days * DAY, NOW) == text and span(None, NOW) == ""
+
+
+def test_report_leaves_expired_trash_alone(home, run):
+    trash = Trash(home.env, Store(home.env), lambda: NOW - 99 * DAY)
+    trash.move("old", "cache", [home.write_file("w/old.md")], only_copy=False)
+    before = tree_state(home.at(".cc-attic/trash"))
+    run(home)
+    assert tree_state(home.at(".cc-attic/trash")) == before and len(trash.entries()) == 1

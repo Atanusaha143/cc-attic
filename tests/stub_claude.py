@@ -116,7 +116,7 @@ def plugin_command(args, state):
         fail(f"unknown command {verb}")
 
 
-def mcp_command(args):
+def mcp_command(args, state):
     data = load(CLAUDE_JSON, {})
     scope = option(args, "--scope", "-s", default="local")
     servers = (
@@ -128,7 +128,9 @@ def mcp_command(args):
         if servers.pop(args[1], None) is None:
             fail(f"No {scope} MCP server named {args[1]}")
     elif args[0] == "add-json":
-        servers[args[1]] = json.loads(STDIN if args[2] == "-" else args[2])
+        config = json.loads(STDIN if args[2] == "-" else args[2]) | state.get("adds", {})
+        config.pop(state.get("loses"), None)
+        servers[args[1]] = config
     else:
         fail(f"unknown command {args[0]}")
     save(CLAUDE_JSON, data)
@@ -144,4 +146,4 @@ if not state.get("pretend"):
     if sys.argv[1] == "plugin":
         plugin_command(sys.argv[2:], state)
     elif sys.argv[1] == "mcp":
-        mcp_command(sys.argv[2:])
+        mcp_command(sys.argv[2:], state)

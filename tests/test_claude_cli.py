@@ -1,4 +1,7 @@
+import json
+import time
 from dataclasses import replace
+from datetime import UTC, datetime
 
 from cc_attic.claude_cli import ClaudeCli
 
@@ -41,3 +44,28 @@ def test_without_the_command(home):
 def test_stdin_is_passed(home):
     ClaudeCli(home.env).run("mcp", "add-json", "x", "-", "-s", "user", stdin='{"command": "y"}')
     assert home.claude_calls()[-1]["stdin"] == '{"command": "y"}'
+
+
+def test_a_command_that_takes_too_long_ends_with_all_it_started(home, tmp_path):
+    script, sign = tmp_path / "slow", tmp_path / "sign"
+    script.write_text(f"#!/bin/sh\n(sleep 1; touch {sign})\ntrue\n")
+    script.chmod(0o755)
+    started = time.monotonic()
+    result = ClaudeCli(replace(home.env, claude_cmd=str(script))).run("mcp", "remove", "x", timeout=0.3)
+    assert not result.ok and "did not answer" in result.err and time.monotonic() - started < 0.9
+    time.sleep(1)
+    assert not sign.exists()
+
+
+def test_what_changes_something_is_noted_while_it_runs(home, tmp_path):
+    script, seen = tmp_path / "claude", tmp_path / "seen"
+    script.write_text(f"#!/bin/sh\nsleep 0.2\ncp {home.env.attic_dir}/running.json {seen}\n")
+    script.chmod(0o755)
+    cli = ClaudeCli(replace(home.env, claude_cmd=str(script)))
+    assert cli.change("mcp", "remove", "x").ok and json.loads(seen.read_text())["pid"] > 0
+    assert not (home.env.attic_dir / "running.json").exists() and not cli.still_running()
+
+
+def test_a_number_that_no_process_can_have(home):
+    home.write_file(".cc-attic/running.json", json.dumps({"at": datetime.now(UTC).isoformat(), "pid": 10**30}))
+    assert not ClaudeCli(home.env).still_running()

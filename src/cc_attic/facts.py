@@ -51,7 +51,14 @@ def tokens_text(items: Iterable[Item], more: str = "") -> str:
     if not on:
         return ""
     total, everywhere = sum(i.cost or 0 for i in on), all(i.scope in EVERYWHERE for i in on)
-    return f"{'' if everywhere else 'up to '}{total:,} {more}tokens in {'every' if everywhere else 'a'} session"
+    tokens = "token" if total == 1 else "tokens"
+    return f"{'' if everywhere else 'up to '}{total:,} {more}{tokens} in {'every' if everywhere else 'a'} session"
+
+
+def leftover_size(item: Item) -> int:
+    """What would go. In a project that is still in use, only its unused files."""
+    parts = item.extra.get("unused", ()) if item.extra.get("only_parts") else None
+    return (item.size or 0) if parts is None else sum(i.size or 0 for i in parts)
 
 
 def type_name(item: Item) -> str:
@@ -72,7 +79,24 @@ def only_copy(item: Item) -> list[str]:
         return []
     if item.kind is Kind.JOB:
         return ["it has working files of its own"]
+    if item.extra.get("is_link"):
+        return ["it has files of its own"]
     return ["you edited it after it was installed" if item.extra.get("edited") else "no known source"]
+
+
+def full_name(item: Item) -> str:
+    """The name, and after two spaces where it is, for things that belong to one project."""
+    if item.kind is Kind.PLUGIN and item.project and not item.extra.get("stale"):
+        return f"{item.extra['plugin_id'].partition('@')[0]}  in {item.project.name}"
+    if item.kind is Kind.PLUGIN and "stale" in item.extra and not item.project:
+        return str(item.extra["plugin_id"].partition("@")[0])
+    if item.kind is Kind.VERSION:
+        return f"Claude Code {item.name}"
+    if item.kind is Kind.ORPHAN_CHATS:
+        return f"Chats of {item.name}"
+    if item.project and item.kind not in (Kind.PLUGIN, Kind.PROJECT):
+        return f"{item.name}  in {item.project.name}"
+    return item.name
 
 
 def why_locked(item: Item) -> str:

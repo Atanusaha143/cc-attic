@@ -4,31 +4,61 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from cc_attic.describe import describe_project
 from cc_attic.env import Env
-from cc_attic.files import Unreadable, clean, is_missing, read_dict, read_text, walk
+from cc_attic.files import (
+    REBUILDABLE,
+    TOOL_OUTPUT,
+    Unreadable,
+    clean,
+    identity,
+    is_missing,
+    is_within,
+    read_dict,
+    read_text,
+    walk,
+)
 from cc_attic.gitinfo import Repo, repo, repo_key
 from cc_attic.model import Item, Kind, Use
 from cc_attic.scan.plugins import dict_or_empty
+from cc_attic.shell import programs
 from cc_attic.usage import Session, Usage, newest_change, newest_file
 
-TOOL_OUTPUT = ("graphify-out", ".playwright-mcp", ".gstack")
-REBUILDABLE = frozenset(
-    ("node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target", ".next", ".tox", ".gradle", "Pods")
-)
 _NOT_WORK = REBUILDABLE | {".git", *TOOL_OUTPUT}
-_STANDARD = frozenset(
+STANDARD = frozenset(
     ("Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public", "Videos")
 )
+_STANDARD = frozenset(n.casefold() for n in STANDARD)
+LINKED = "Claude Code's own files are linked from here"
+THEIRS_LINKED = "another project's setup is linked from here"
+SKILL_LINKED = "a skill is linked from here"
+_LINKED_KINDS = {
+    "skills": SKILL_LINKED,
+    "agents": "an agent is linked from here",
+    "commands": "a command is linked from here",
+}
+_SERVER, _HOOK = "an MCP server runs from here", "a hook or status line runs from here"
+_SETTING, _READ = "a setting names something in here", "a CLAUDE.md file reads something in here"
+_RUNS = (_SERVER, _HOOK, _SETTING)
+# settings that work just as well without the folders they name
+_ALLOWED = ("permissions", "sandbox", "autoMode", "claudeMdExcludes")
+_MEMORY_FILES = ("CLAUDE.md", "CLAUDE.local.md")
+_BULK = ("projects", "plugins", "file-history", "shell-snapshots", "paste-cache", "session-env", "jobs", "todos")
+_PATH_STARTS = re.compile(r"/(?=[^/\s])")
+_PATH_ENDS = re.compile(r"[\s\"'`:;,)(&|<>}\]?#@*=$%!]")
+_IMPORT = re.compile(r"(?:^|(?<=\s))@((?:\\ |\S)+)", re.MULTILINE)
 _SYSTEM = tuple(
     Path(p) for p in ("/usr", "/etc", "/bin", "/sbin", "/opt", "/var", "/private", "/tmp", "/System", "/Library",
                       "/Applications", tempfile.gettempdir())
@@ -60,7 +90,11 @@ def _listable(env: Env, path: Path) -> bool:
     if path.is_relative_to(env.home):
         below = path.relative_to(env.home).parts
         hidden = any(part.startswith(".") for part in below)
-        return not hidden and below[0] != "Library" and not (len(below) == 1 and below[0] in _STANDARD)
+        return (
+            not hidden
+            and below[0].casefold() != "library"
+            and not (len(below) == 1 and below[0].casefold() in _STANDARD)
+        )
     return not any(path.is_relative_to(p) for p in _SYSTEM) and not any(p.startswith(".") for p in path.parts)
 
 
@@ -90,7 +124,7 @@ def _subfolders(folder: Path) -> list[Path]:
 
 def _nearby(env: Env, settings: Mapping[str, Any]) -> list[Path]:
     """Folders worth a look that Claude Code may have no record of: two levels below home, and the user's own places."""
-    first = [p for p in _subfolders(env.home) if p.name not in _STANDARD]
+    first = [p for p in _subfolders(env.home) if p.name not in STANDARD]
     for place in settings["extra_places"]:
         folder = env.home / str(place).removeprefix("~/")
         first += [folder, *_subfolders(folder)] if folder.is_dir() else []
@@ -109,36 +143,138 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(inner)
 
 
-def setup_texts(env: Env) -> list[tuple[str, str]]:
-    """Every text in Claude Code's setup that may name a folder, with what it's for. Raises Unreadable."""
-    data = read_dict(env.claude_json)
+@dataclass(frozen=True)
+class Need:
+    """Something in Claude Code's setup that names a file or folder."""
+
+    why: str
+    text: str
+    owner: Path | None = None  # the project whose own setup says so
+    places: frozenset[tuple[int, int]] = frozenset()  # what it names, and the folders around that
+
+
+def _named(text: str) -> Iterator[Path]:
+    """The files and folders in a text, as far as they exist. A name can hold spaces, so the disk decides where it
+    ends."""
+    for start in _PATH_STARTS.finditer(text):
+        place = Path("/")
+        for part in filter(None, text[start.end() :].split("/")):
+            ends = [len(part), *reversed([m.start() for m in _PATH_ENDS.finditer(part)])]
+            found = next((part[:end] for end in ends if end and os.path.lexists(place / part[:end])), None)
+            if found is None:
+                break
+            place /= found
+            if found != part:
+                break
+        yield place
+
+
+def _need(env: Env, why: str, text: str, owner: Path | None = None) -> Need:
+    """`owner` is the project whose own setup says so."""
+    named = [p for name in programs(text) if (p := shutil.which(name, path=env.path))] if why in _RUNS else []
+    known = {"~": env.home, r"\$HOME": env.home, r"\$\{HOME\}": env.home}
+    if owner:
+        known |= {r"\$CLAUDE_PROJECT_DIR": owner, r"\$\{CLAUDE_PROJECT_DIR\}": owner}
+    for start, folder in known.items():
+        text = re.sub(start + r"[\"']?(?=/)", lambda _, to=str(folder): to, text)
+    text = text.replace("\\ ", " ")
+    if owner:
+        text = re.sub(r"(?<![\w./-])(?=\.\.?/)", lambda _: f"{owner}/", text)
+    places = {place for t in {text, unquote(text), *named} for place in _named(t)}
+    around = {identity(p) for place in places for q in (place, Path(os.path.realpath(place)))
+              for p in (q, *q.parents)}  # fmt: skip
+    return Need(why, text, owner, frozenset(i for i in around if i))
+
+
+def _links_below(folder: Path, *skip: str) -> list[Path]:
+    """The links in a folder, at any depth, or the folder itself when it's one."""
+    if folder.is_symlink():
+        return [folder]
+    return [Path(e.path) for e in walk(folder, ("node_modules", ".git", *skip)) if e.is_symlink()]
+
+
+def _leads_to(link: Path) -> set[str]:
+    """Where a link ends, and where it goes first when that is another link."""
+    return {os.path.realpath(link), os.path.normpath(link.parent / os.readlink(link))}
+
+
+def _said(settings: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """What the settings run or read."""
+    runs = {k: v for k, v in settings.items() if k in ("hooks", "statusLine")}
+    rest = {k: v for k, v in settings.items() if k not in runs and k not in _ALLOWED}
+    return [(_HOOK, s) for s in _strings(runs)] + [(_SETTING, s) for s in _strings(rest)]
+
+
+def _imports(env: Env, file: Path) -> set[str]:
+    """The files that a CLAUDE.md reads with @, and those that these read."""
+    waiting: list[Path] = [file]
+    read: set[Path] = set()
+    while waiting:
+        now = waiting.pop()
+        for name in _IMPORT.findall(read_text(now)) if now.is_file() else ():
+            name = name.replace("\\ ", " ")
+            found = Path(os.path.normpath(env.home / name[2:] if name.startswith("~/") else now.parent / name))
+            if found not in read:
+                read.add(found)
+                waiting.append(found)
+    return {str(p) for p in read - {file}}
+
+
+def _project_needs(env: Env, project: Path) -> list[Need]:
+    """What a project's own setup runs, reads and links to."""
+    own = project / ".claude"
+    found = [(_SERVER, s) for s in _strings(dict_or_empty(project / ".mcp.json").get("mcpServers"))]
+    found += [(_READ, s) for name in _MEMORY_FILES for s in _imports(env, project / name)]
+    links = [p for p in (project / name for name in (*_MEMORY_FILES, "AGENTS.md", ".mcp.json")) if p.is_symlink()]
+    if identity(own) != identity(env.claude_dir):  # as it is for the home folder
+        for name in ("settings.json", "settings.local.json"):
+            found += _said(dict_or_empty(own / name))
+        links += _links_below(own, "worktrees")
+    found += [(THEIRS_LINKED, s) for link in links for s in _leads_to(link)]
+    return [_need(env, why, text, project) for why, text in found]
+
+
+def _own_links(env: Env) -> list[tuple[str, Path]]:
+    """Claude Code's own files that are links, with what they are."""
+    base = env.claude_dir
+    links = [(LINKED, p) for p in (env.claude_json, base) if p.is_symlink()]
+    for place in base.iterdir() if base.is_dir() else ():
+        if place.name not in _BULK or place.is_symlink():
+            links += [(_LINKED_KINDS.get(place.name, LINKED), p) for p in _links_below(place)]
+    several = [
+        p for pattern in ("projects/*", "plugins/*", "plugins/*/*") for p in base.glob(pattern) if p.is_symlink()
+    ]
+    several += [p for memory in base.glob("projects/*/memory") for p in _links_below(memory)]
+    return links + [(LINKED, p) for p in several]
+
+
+def setup_needs(env: Env, listed: Iterable[Path] = ()) -> list[Need]:
+    """Everything that may name a folder in Claude Code's setup, and in that of the projects. Raises Unreadable."""
+    data, base = read_dict(env.claude_json), env.claude_dir
     recorded = data.get("projects")
+    projects = recorded if isinstance(recorded, dict) else {}
     servers = [data.get("mcpServers"), dict_or_empty(env.managed_dir / "managed-mcp.json").get("mcpServers")]
-    servers += [p.get("mcpServers") for p in (recorded.values() if isinstance(recorded, dict) else ()) if p]
-    found = [("an MCP server runs from here", s) for s in _strings(servers)]
-    markets = read_dict(env.claude_dir / "plugins/known_marketplaces.json")
-    found += [("a plugin marketplace runs from here", s) for s in _strings(markets)]
-    for folder in ("skills", "agents", "commands"):
-        base = env.claude_dir / folder
-        links = [p for p in (base, *base.glob("*"), *base.glob("*/SKILL.md")) if p.is_symlink()]
-        found += [(f"a {folder[:-1]} is linked from here", os.path.realpath(p)) for p in links]
+    servers += [p.get("mcpServers") for p in projects.values() if isinstance(p, dict)]
+    found = [(_SERVER, s) for s in _strings(servers)]
+    found += [
+        ("a plugin marketplace runs from here", s)
+        for s in _strings(read_dict(base / "plugins/known_marketplaces.json"))
+    ]
     for name in ("settings.json", "settings.local.json"):
-        settings = read_dict(env.claude_dir / name)
-        own = [settings.get("hooks"), settings.get("statusLine")]
-        found += [("a hook or status line runs from here", s) for s in _strings(own)]
-    home = str(env.home)
-    tidy = [(why, re.sub(r"(?:~|\$HOME|\$\{HOME\})(?=/)", lambda _: home, text)) for why, text in found]
-    return [(why, text.replace("\\ ", " ")) for why, text in tidy if "/" in text]
+        found += _said(read_dict(base / name))
+    found += [(_READ, s) for s in _imports(env, base / "CLAUDE.md")]
+    found += [(why, s) for why, link in _own_links(env) for s in _leads_to(link)]
+    needs = [_need(env, why, text) for why, text in found]
+    for project in {*map(Path, projects), *listed}:
+        needs += _project_needs(env, project)
+    return needs
 
 
-def _names(text: str, folder: Path) -> bool:
-    return re.search(re.escape(str(folder)) + r"(?=[/\"'\s:;,)&|]|$)", text) is not None
-
-
-def runs_from(env: Env, folder: Path, setup: list[tuple[str, str]] | None = None) -> list[str]:
-    """What stops working when this folder is moved. Raises Unreadable when that can't be known."""
-    texts = setup_texts(env) if setup is None else setup
-    return list(dict.fromkeys(why for why, text in texts if _names(text, folder)))
+def runs_from(env: Env, folder: Path, needs: list[Need] | None = None) -> list[str]:
+    """What stops working when this file or folder is moved. Raises Unreadable when that can't be known."""
+    here = identity(folder)
+    found = [n for n in (setup_needs(env) if needs is None else needs) if here in n.places]
+    return list(dict.fromkeys(n.why for n in found if n.owner is None or not is_within(n.owner, folder)))
 
 
 # missing projects
@@ -175,7 +311,7 @@ def missing_state(path: Path, env: Env, usage: Usage, projects: Sequence[Item]) 
 # facts about one project
 
 
-def _look_through(project: Path) -> tuple[datetime | None, list[tuple[Path, datetime | None]]]:
+def look_through(project: Path) -> tuple[datetime | None, list[tuple[Path, datetime | None]]]:
     """A project's newest file that isn't rebuildable, and the tool output in it with when that last changed."""
     output = []
 
@@ -196,7 +332,7 @@ def _between(path: Path, project: Path) -> list[Path]:
 
 def last_used(path: Path, repo: Repo | None, sessions: Sequence[Session]) -> datetime | None:
     """The latest of its last commit, its last chat, and its newest file that isn't rebuildable."""
-    return _latest(_look_through(path)[0], repo, sessions)
+    return _latest(look_through(path)[0], repo, sessions)
 
 
 def _latest(newest: datetime | None, repo: Repo | None, sessions: Sequence[Session]) -> datetime | None:
@@ -263,11 +399,11 @@ def _links(env: Env, usage: Usage, settings: Mapping[str, Any]) -> dict[Path, se
     for path in {p for s in usage.sessions for p in s.created}:
         add_file(path, "wrote")
     try:
-        setup = setup_texts(env)
+        needs = [n for n in setup_needs(env) if n.owner is None]
     except Unreadable:
-        setup = []
-    for _, text in setup:
-        for word in {text, *re.split(r"[\s\"';]+", text)}:
+        needs = []
+    for need in needs:
+        for word in {need.text, *re.split(r"[\s\"';]+", need.text)}:
             if word.startswith("/"):
                 add_file(Path(word), "runs")
     gone = [p for p in opened if root_of(env, p) is None and is_missing(p)]
@@ -332,7 +468,7 @@ def _copies(items: Iterable[Item]) -> None:
 def _project(path: Path, links: set[str], inside: list[Path], sessions: list[Session]) -> Item:
     found = repo(path) if (path / ".git").exists() else None
     what, from_prompt = describe_project(path, sessions)
-    newest, output = _look_through(path)
+    newest, output = look_through(path)
     item = Item(
         id=f"project:{path}",
         kind=Kind.PROJECT,
@@ -343,7 +479,7 @@ def _project(path: Path, links: set[str], inside: list[Path], sessions: list[Ses
         what=what,
         what_from_prompt=from_prompt,
         extra={"links": links, "repo": found, "inside": inside, "copies": [], "sessions": sessions,
-               "identity": found.identity if found else None, "output": output},
+               "identity": found.identity if found else None, "output": output, "newest": newest},
     )  # fmt: skip
     if found and found.is_worktree:
         item.labels.append(_worktree_label(path))

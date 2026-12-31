@@ -16,7 +16,10 @@ from cc_attic.settings import DEFAULTS, SETTINGS
 
 
 def private_folder(path: Path) -> Path:
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    """Makes the folder, and the ones above it that are missing, for the user only."""
+    if not path.parent.exists():
+        private_folder(path.parent)
+    path.mkdir(mode=0o700, exist_ok=True)
     return path
 
 
@@ -38,10 +41,13 @@ def write_private(path: Path, data: Any) -> None:
 class Store:
     def __init__(self, env: Env) -> None:
         self._dir = env.attic_dir
-        saved = self._load("settings.json")
-        usable = {s.key: saved[s.key] for s in SETTINGS if s.key in saved and s.valid(saved[s.key])}
-        self.settings: dict[str, Any] = {**DEFAULTS, **usable}
-        self._marks = self._load("marks.json")
+        self.settings: dict[str, Any] = dict(DEFAULTS)
+        self._odd: dict[str, Any] = {}  # values that make no sense. They stay in the file until they're changed
+        self.settings_unreadable = False
+        self.refresh_settings()
+        self._marks: dict[str, Any] = {}
+        self.marks_unreadable = False
+        self.refresh()
         self._seen = self._load("seen.json")
 
     def _load(self, name: str) -> dict[str, Any]:
@@ -54,11 +60,47 @@ class Store:
 
     # settings
 
+    def refresh_settings(self) -> None:
+        """Reads them again, because another window may have changed them. A file that can't be read stays as it is."""
+        try:
+            saved = read_dict(self._dir / "settings.json")
+        except Unreadable:
+            self.settings_unreadable = True
+            return
+        known = {s.key: (saved[s.key], s.valid(saved[s.key])) for s in SETTINGS if s.key in saved}
+        self._odd = {key: value for key, (value, good) in known.items() if not good}
+        self.settings.update({**DEFAULTS, **{key: value for key, (value, good) in known.items() if good}})
+        self.settings_unreadable = False
+
+    @property
+    def period_unknown(self) -> bool:
+        """Whether nobody can tell how long the user wants things to stay in the Trash."""
+        return self.settings_unreadable or "trash_days" in self._odd
+
     def set(self, key: str, value: Any) -> None:
+        """Raises Unreadable or an OSError when it can't be saved."""
+        self.refresh_settings()
+        if self.settings_unreadable:
+            raise Unreadable("settings.json")
         self.settings[key] = value
-        write_private(self._dir / "settings.json", {k: v for k, v in self.settings.items() if v != DEFAULTS[k]})
+        self._odd.pop(key, None)
+        changed = {k: v for k, v in self.settings.items() if v != DEFAULTS[k]}
+        write_private(self._dir / "settings.json", {**changed, **self._odd})
 
     # marks and notes
+
+    def refresh(self) -> None:
+        """Reads the marks again, because another window may have changed them.
+
+        A file that can't be read stays as it is. Until it's repaired nobody knows what the user wants to keep."""
+        try:
+            marks = read_dict(self._dir / "marks.json")
+            if not all(isinstance(mark, dict) for mark in marks.values()):
+                raise Unreadable("marks.json: unknown format")
+        except Unreadable:
+            self.marks_unreadable = True
+        else:
+            self._marks, self.marks_unreadable = marks, False
 
     def _moved(self, identity: str | None) -> list[dict[str, Any]]:
         """Marks of projects that aren't where they were. A second clone has the same identity, but its own marks."""
@@ -66,6 +108,10 @@ class Store:
         return [m for key, m in same if is_missing(Path(key.partition(":")[2])) is True]
 
     def _change(self, item_id: str, identity: str | None, **change: Any) -> None:
+        """Raises Unreadable or an OSError when it can't be saved."""
+        self.refresh()
+        if self.marks_unreadable:
+            raise Unreadable("marks.json")
         self._marks.setdefault(item_id, {})["identity"] = identity
         for mark in (self._marks[item_id], *self._moved(identity)):
             mark.update(change)
@@ -118,8 +164,12 @@ class Store:
     # log
 
     def log(self, action: str, **facts: str | int) -> None:
-        private_folder(self._dir)
+        """Writes down what was done. It was done either way, so a log that can't be written stops nothing."""
         row = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "action": action, **facts}
-        handle = os.open(self._dir / "log.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        with os.fdopen(handle, "a") as file:
-            file.write(json.dumps(row) + "\n")
+        try:
+            private_folder(self._dir)
+            handle = os.open(self._dir / "log.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            with os.fdopen(handle, "a") as file:
+                file.write(json.dumps(row) + "\n")
+        except OSError:
+            pass

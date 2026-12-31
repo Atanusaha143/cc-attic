@@ -46,9 +46,16 @@ SETTINGS = (
     Setting("plugin_min_uses", 3, "suggest a costly plugin with fewer uses than this", 0, 1000),
     Setting("mcp_days", 30, "suggest an MCP server after this many days without any recorded use"),
     Setting("output_days", 90, "suggest a project's tool output after this many days without a change"),
+    Setting("doc_days", 90, "suggest a spec, plan or document inside a project after this many days without use"),
     Setting("data_days", 30, "suggest Claude Code's stored data after this many days"),
     Setting("min_age_days", 30, "never suggest a skill, agent or command newer than this many days"),
     Setting("extra_places", [], "more folders to look for projects in, besides two levels below your home folder"),
+    Setting(
+        "terminal_history",
+        "yes",
+        "look in your terminal history for signs of use: yes or no. Nothing from it is stored",
+        choices=("yes", "no"),
+    ),
     Setting("trash_days", 30, "delete things from the Trash after this many days. 0 means never", 0),
     Setting(
         "colours", "auto", "colours of the app: auto, lamp, paper or slate", choices=("auto", "lamp", "paper", "slate")

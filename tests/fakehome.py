@@ -239,6 +239,7 @@ class FakeHome:
         creates: Sequence = (),
         prompt: str | Sequence[str] = "hello",
         when: datetime = NOW,
+        attached: Sequence[Path] = (),
     ) -> Path:
         sid = sid or str(uuid.uuid4())
         path = self.data_folder(encoded(cwd)) / f"{sid}.jsonl"
@@ -250,6 +251,8 @@ class FakeHome:
         for name, given, call_id in calls:
             block = {"type": "tool_use", "id": call_id, "name": name, "input": given}
             rows.append({**common, "type": "assistant", "message": {"role": "assistant", "content": [block]}})
+        for file in attached:
+            rows.append({**common, "type": "attachment", "attachment": {"type": "file", "filename": str(file)}})
         for file in creates:
             rows.append(
                 {
@@ -286,10 +289,11 @@ class FakeHome:
         hooks: bool = False,
         mcp: Sequence[str] = (),
         installed: datetime = NOW - 60 * DAY,
+        what: str = "d",
     ) -> Path:
         name, _, market = pid.partition("@")
         folder = self.claude / "plugins/cache" / market / name / "1.0.0"
-        self.write_file(folder / ".claude-plugin/plugin.json", json.dumps({"name": name, "description": "d"}))
+        self.write_file(folder / ".claude-plugin/plugin.json", json.dumps({"name": name, "description": what}))
         for s in skills:
             self.write_file(folder / "skills" / s / "SKILL.md", f"---\nname: {s}\ndescription: d\n---\n")
         for a in agents:
@@ -306,7 +310,7 @@ class FakeHome:
             rows.append(row)
             if scope == "user":
                 self.settings(enabledPlugins={pid: enabled})
-            elif Path(project).is_dir():
+            elif project and Path(project).is_dir():
                 self.settings(where=Path(project), local=scope == "local", enabledPlugins={pid: enabled})
         self._merge(self.claude / "plugins/installed_plugins.json", {"version": 2, "plugins": {pid: rows}})
         self._stub(tokens={pid: tokens})
@@ -386,6 +390,23 @@ class FakeHome:
         for path in [p for p in folder.rglob("*") if p.is_file()]:
             set_mtime(path, NOW - days * DAY)
 
+    def program(self, name: str) -> None:
+        """An installed program, next to the stand-in for `claude`."""
+        path = self.root.parent / "bin" / name
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+
+    def terminal(self, *rows: tuple[int, str]) -> None:
+        """Commands in the terminal history, each with how many days ago it ran."""
+        lines = [f": {int((NOW - days * DAY).timestamp())}:0;{command}\n" for days, command in rows]
+        self.at(".zsh_history").write_text("".join(lines))
+
+    def typed(self, text: str, project: Path | str, days_old: int = 0) -> None:
+        """A prompt in Claude Code's own list of prompts."""
+        row = {"display": text, "project": str(project), "timestamp": int((NOW - days_old * DAY).timestamp() * 1000)}
+        with (self.claude / "history.jsonl").open("a") as f:
+            f.write(json.dumps(row) + "\n")
+
     # one of everything
 
     def fill(self) -> FakeHome:
@@ -420,9 +441,16 @@ class FakeHome:
             projects={str(app): {"mcpServers": {"pg": {"command": "pg", "env": {"PASSWORD": SECRET}}}}},
             claudeAiMcpEverConnected=["claude.ai Slack"],
         )
-        self.plugin("api-toolkit@tools", [("user", None)], tokens=2806, skills=["design-api"])
-        self.plugin("cloud-core@tools", [("local", app), ("local", self.root / "Developer/gone")], tokens=8877)
-        self.plugin("team-flow@tools", [("project", app)], tokens=300, skills=["flow"])
+        self.plugin(
+            "api-toolkit@tools", [("user", None)], tokens=2806, skills=["design-api"], what="Designs and checks APIs"
+        )
+        self.plugin(
+            "cloud-core@tools",
+            [("local", app), ("local", self.root / "Developer/gone")],
+            tokens=8877,
+            what="Cloud commands",
+        )
+        self.plugin("team-flow@tools", [("project", app)], tokens=300, skills=["flow"], what="How our team works")
         self.marketplace("tools", "someone/tools")
         self.marketplace("empty", "someone/empty")
         self.versions("2.1.356", "2.1.357", "2.1.358", current="2.1.358")

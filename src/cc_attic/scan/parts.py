@@ -14,6 +14,7 @@ from cc_attic.gitinfo import Owned
 from cc_attic.model import Item, Kind, Scope, Use
 from cc_attic.scan.projects import REBUILDABLE, TOOL_OUTPUT, data_folders
 from cc_attic.scan.skills import project_skills
+from cc_attic.signs import document_signs
 from cc_attic.store import Store
 from cc_attic.usage import Session, Usage, modified, newest_change, running
 
@@ -77,8 +78,8 @@ def _chat(env: Env, session: Session, live: set[str]) -> Item:
     )
 
 
-def _document(path: Path, lock: str | None) -> Item:
-    return Item(
+def _document(path: Path, lock: str | None, usage: Usage) -> Item:
+    item = Item(
         id=f"doc:{path}",
         kind=Kind.DOC,
         name=clean(path.name),
@@ -88,6 +89,8 @@ def _document(path: Path, lock: str | None) -> Item:
         what=heading(read_text(path, 20_000)),
         lock=lock,
     )
+    document_signs(item, usage)
+    return item
 
 
 def _output(path: Path, lock: str | None) -> Item:
@@ -133,26 +136,40 @@ def _memory(folders: list[Path]) -> list[Item]:
     ]  # fmt: skip
 
 
-def project_parts(env: Env, usage: Usage, project: Item, marks: Store) -> list[Group]:
-    """The project's chats, documents, tool output, setup and memory. Whatever must stay has a lock."""
-    root = project.path
-    owned = Owned(root)
-    live = {sid for sid, _, _ in running(env)}
+def _files(usage: Usage, root: Path, owned: Owned) -> list[Group]:
+    """Documents and tool output, which can get old while the project is still in use."""
     found = list(_walk(root))
     documents = [p for p, is_folder in found if not is_folder and p.name not in _RULES]
-    specs = [p for p in documents if _is_spec(p.relative_to(root))]
-    created = _created_by_claude(usage, root)
-    groups = [
-        Group("chats", "Chats", [_chat(env, s, live) for s in project.extra["sessions"]]),
-        Group("specs", "Specs and plans", [_document(p, owned.lock(p)) for p in specs]),
-        Group("docs", "Other docs by Claude", [_document(p, owned.lock(p)) for p in documents
-                                                if p in created and p not in specs]),
+    specs = {p for p in documents if _is_spec(p.relative_to(root))}
+    created = _created_by_claude(usage, root) - specs
+    return [
+        Group("specs", "Specs and plans", [_document(p, owned.lock(p), usage) for p in documents if p in specs]),
+        Group("docs", "Other docs by Claude", [_document(p, owned.lock(p), usage) for p in documents if p in created]),
         Group("output", "Tool output", [_output(p, owned.lock(p)) for p, is_folder in found if is_folder]),
-        Group("setup", "Claude setup", _setup(root, usage, owned)),
-        Group("memory", "Memory", _memory(data_folders(env, usage, root)), PROTECTED),
-    ]  # fmt: skip
+    ]
+
+
+def _marked(groups: list[Group], root: Path, marks: Store) -> list[Group]:
     for group in groups:
         for item in group.items:
             item.project = root
             item.kept, item.note = marks.mark_for(item.id)
     return groups
+
+
+def files_inside(usage: Usage, project: Item, marks: Store) -> list[Item]:
+    return [i for g in _marked(_files(usage, project.path, Owned(project.path)), project.path, marks) for i in g.items]
+
+
+def project_parts(env: Env, usage: Usage, project: Item, marks: Store) -> list[Group]:
+    """The project's chats, documents, tool output, setup and memory. Whatever must stay has a lock."""
+    root = project.path
+    owned = Owned(root)
+    live = {sid for sid, _, _ in running(env)}
+    groups = [
+        Group("chats", "Chats", [_chat(env, s, live) for s in project.extra["sessions"]]),
+        *_files(usage, root, owned),
+        Group("setup", "Claude setup", _setup(root, usage, owned)),
+        Group("memory", "Memory", _memory(data_folders(env, usage, root)), PROTECTED),
+    ]
+    return _marked(groups, root, marks)

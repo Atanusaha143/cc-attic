@@ -44,6 +44,15 @@ class Use:
     last: datetime | None
 
 
+@dataclass(frozen=True)
+class Sign:
+    """One way to see that something is in use, and when that was last seen."""
+
+    what: str
+    last: datetime | None
+    since: datetime | None = None  # how far back this kind of record goes, when it has a limit
+
+
 @dataclass
 class Item:
     id: str
@@ -56,6 +65,7 @@ class Item:
     size: int | None = None
     added: datetime | None = None
     use: Use | None = None
+    signs: list[Sign] = field(default_factory=list)
     what: str = ""
     what_from_prompt: bool = False
     suggested: bool = False

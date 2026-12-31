@@ -14,7 +14,7 @@ from cc_attic.facts import EVERYWHERE, if_removed, only_copy, plural, sentence, 
 from cc_attic.inventory import HAS_USE
 from cc_attic.model import Item, Kind
 from cc_attic.tui.look import Palette
-from cc_attic.words import size_text, span
+from cc_attic.words import day, size_text, span
 
 _CHANGED = (Kind.JOB, Kind.CACHE, Kind.MEMORY)
 _FILES = (Kind.DOC, Kind.OUTPUT, Kind.SETUP, Kind.MEMORY)
@@ -32,8 +32,6 @@ def can_be_used(item: Item) -> bool:
 def _facts(item: Item, env: Env, now: datetime) -> list[tuple[str, str]]:
     last = item.use.last if item.use else None
     used = _ago(last, now) or ("no use seen" if can_be_used(item) else "")
-    if item.kind in HAS_USE and last and item.use and item.use.count > 1:
-        used += f", {plural(item.use.count, 'time')} in all"
     chats = len(item.extra.get("sessions", ())) if item.kind in (Kind.PROJECT, Kind.ORPHAN_CHATS) else 0
     where = "every session" if item.scope in EVERYWHERE else "each session where it's on"
     cost = f"{item.cost:,} in {where}" if item.cost else item.cost_note if item.cost_note == "unknown" else ""
@@ -49,8 +47,21 @@ def _facts(item: Item, env: Env, now: datetime) -> list[tuple[str, str]]:
             env.short(item.project) if item.project and item.project != item.path and item.kind not in _FILES else "",
         ),
         ("From", item.source or ""),
-        ("Changed" if item.kind in _FILES else "Added", _ago(item.added, now)),
+        ("Changed" if item.kind in _FILES else "Added", "" if item.kind is Kind.DOC else _ago(item.added, now)),
     ]
+
+
+def _signs(item: Item, palette: Palette, now: datetime) -> Table:
+    """Everything that could show it's in use, newest first, also where nothing was found."""
+    table = Table.grid(padding=(0, 2))
+    table.add_column(style=palette.fg, no_wrap=True)
+    table.add_column(style=palette.dim, overflow="fold")
+    uses = item.use.count if item.use and item.kind in HAS_USE else 0
+    for sign in sorted(item.signs, key=lambda s: -s.last.timestamp() if s.last else 0):
+        nothing = f"not since {day(sign.since, now)}" if sign.since else "no record"
+        count = f", {uses} times" if uses > 1 and sign is item.signs[0] else ""  # only the first sign is counted
+        table.add_row(Text(_ago(sign.last, now) or nothing), Text(sign.what + count))
+    return table
 
 
 def about_item(item: Item, env: Env, palette: Palette, now: datetime, trash_days: int) -> RenderableType:
@@ -80,6 +91,8 @@ def about_item(item: Item, env: Env, palette: Palette, now: datetime, trash_days
         part(
             "Why it's here" if item.suggested else "Status", [sentence(item.reason)], p.accent if item.suggested else ""
         )
+    if item.signs:
+        parts += [Text("\nSigns of use", f"bold {p.dim}"), _signs(item, p, now)]
     part("Good to know", [sentence(label) for label in item.labels])
     part("Other copies", [sentence(copy) for copy in item.extra.get("copies_say", ())])
     if not item.lock:

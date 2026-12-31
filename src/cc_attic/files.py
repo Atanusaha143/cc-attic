@@ -9,12 +9,17 @@ import stat
 import time
 import unicodedata
 from collections.abc import Callable, Container, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 _ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b.?", re.DOTALL)
 _MOUNTS = tuple(Path(p) for p in ("/Volumes", "/media", "/mnt", "/run/media"))
 _JOINER = "\u200d"  # holds emoji together
+TOOL_OUTPUT = ("graphify-out", ".playwright-mcp", ".gstack")
+REBUILDABLE = frozenset(
+    ("node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target", ".next", ".tox", ".gradle", "Pods")
+)
 
 
 class Unreadable(Exception):
@@ -64,6 +69,14 @@ def read_text(path: Path, limit: int = 200_000) -> str:
         return ""
 
 
+def parse_time(value: Any) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(value) if isinstance(value, str) else datetime.fromtimestamp(value / 1000, UTC)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
 def printable(text: str) -> str:
     """Text without anything that could control the terminal. Line breaks and tabs stay."""
 
@@ -80,6 +93,22 @@ def clean(text: str, limit: int = 200) -> str:
     """One printable line, shortened to `limit` characters."""
     line = " ".join(printable(text[: limit * 20]).split())
     return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+
+
+def identity(path: Path) -> tuple[int, int] | None:
+    """A file or folder as the disk knows it, however its path is written. Links are not followed."""
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return None
+    return st.st_dev, st.st_ino
+
+
+def is_within(path: Path, folder: Path) -> bool:
+    """Whether a path is a folder or something in it, whatever links or upper and lower case it's written with."""
+    here = identity(Path(os.path.realpath(folder)))
+    real = Path(os.path.realpath(path))
+    return here is not None and any(identity(p) == here for p in (real, *real.parents))
 
 
 def walk(folder: Path, skip: Container[str] = (), strict: bool = False) -> Iterator[os.DirEntry[str]]:

@@ -9,6 +9,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+# Commands with names that skills have too. Running `test` says nothing about a skill called test.
+_EVERYDAY = frozenset(
+    (
+        "at", "batch", "cat", "clear", "column", "diff", "env", "file", "find", "fold", "head", "help",
+        "history", "host", "id", "install", "jobs", "join", "kill", "last", "learn", "less", "link", "login",
+        "look", "mail", "make", "man", "more", "nice", "open", "patch", "paste", "pr", "reset", "review",
+        "say", "script", "sort", "spell", "split", "tail", "tee", "test", "time", "top", "touch", "watch",
+        "what", "which", "who", "write", "yes",
+    )
+)  # fmt: skip
+
 
 @dataclass(frozen=True)
 class Env:
@@ -21,6 +32,8 @@ class Env:
     claude_link: Path
     attic_dir: Path
     claude_cmd: str | None
+    path: str  # where programs are
+    histories: tuple[Path, ...]  # of the terminal
 
     @classmethod
     def detect(cls, home: Path | None = None, environ: Mapping[str, str] = os.environ) -> Env:
@@ -32,6 +45,9 @@ class Env:
             custom = environ.get("CLAUDE_CONFIG_DIR")
             mac = sys.platform == "darwin"
             managed = Path("/Library/Application Support/ClaudeCode" if mac else "/etc/claude-code")
+        histories = [base / n for n in (".zsh_history", ".bash_history", ".local/share/fish/fish_history")]
+        if home is None and environ.get("HISTFILE"):
+            histories.insert(0, Path(environ["HISTFILE"]))
         claude_dir = Path(custom) if custom else base / ".claude"
         return cls(
             home=base,
@@ -43,7 +59,13 @@ class Env:
             claude_link=base / ".local/bin/claude",
             attic_dir=base / ".cc-attic",
             claude_cmd=shutil.which("claude", path=environ.get("PATH", "")),
+            path=environ.get("PATH", ""),
+            histories=tuple(dict.fromkeys(histories)),
         )
+
+    def has_program(self, name: str) -> bool:
+        """Whether a program with this name is installed, and its name says enough to know what was meant."""
+        return name.lower() not in _EVERYDAY and shutil.which(name, path=self.path) is not None
 
     def short(self, path: Path) -> str:
         """The path as people write it, with ~ for the home folder."""

@@ -241,6 +241,9 @@ async def test_a_small_window_can_still_show_details(stocked):
     async with opened(stocked, (80, 24)) as pilot:
         await go_to(pilot, "old-bot")
         await pilot.press("i")
+        assert "Signs of use" in on_screen(pilot)
+        await pilot.press("end")
+        await pilot.pause()
         assert "If you remove it" in on_screen(pilot)
         await pilot.press("escape")
         assert pilot.app.screen is pilot.app.main

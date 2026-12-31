@@ -12,10 +12,10 @@ from typing import Any
 
 from cc_attic.claude_cli import NOT_FOUND, ClaudeCli
 from cc_attic.env import Env
-from cc_attic.files import Unreadable, clean, is_missing, read_dict
+from cc_attic.files import Unreadable, clean, is_missing, parse_time, read_dict
 from cc_attic.model import Item, Kind, Scope, Use
 from cc_attic.scan.skills import SYNCED
-from cc_attic.usage import Usage, parse_time, server_key
+from cc_attic.usage import Usage, server_key
 
 SHARED = "shared through the repository"
 UNREACHABLE = "its project folder can't be reached"
@@ -30,11 +30,13 @@ def dict_or_empty(path: Path) -> dict[str, Any]:
 
 
 def installed(env: Env) -> dict[str, list[dict[str, Any]]]:
-    """Every install Claude Code has on record. Raises Unreadable."""
+    """Every install Claude Code has on record. Raises Unreadable, also for a single one in an unknown format: what is
+    left out here looks as if nothing uses it."""
     plugins = read_dict(env.claude_dir / "plugins/installed_plugins.json").get("plugins", {})
-    if not isinstance(plugins, dict):
+    rows = plugins.values() if isinstance(plugins, dict) else [None]
+    if not all(isinstance(v, list) and all(isinstance(r, dict) for r in v) for v in rows):
         raise Unreadable("installed_plugins.json: unknown format")
-    return {k: [r for r in v if isinstance(r, dict)] for k, v in plugins.items() if isinstance(v, list)}
+    return dict(plugins)
 
 
 def is_on(env: Env, plugin_id: str, project: Path | None) -> bool:
@@ -104,7 +106,7 @@ def _install(env: Env, plugin_id: str, row: dict[str, Any], no_cli: bool) -> Ite
     return item
 
 
-def _sum_up(item: Item) -> None:
+def sum_up(item: Item) -> None:
     """What a plugin's row says about its installs."""
     installs = item.children
     locks = [i.lock for i in installs]
@@ -131,7 +133,7 @@ def group_missing(env: Env, items: list[Item]) -> list[Item]:
         gone.children += moved
         item.children = [i for i in item.children if i not in moved]
         if item.children:
-            _sum_up(item)
+            sum_up(item)
         if moved:
             item.labels.append(f"{len(moved)} install{'s' if len(moved) > 1 else ''} in a missing folder")
         if item.children or not moved:
@@ -167,7 +169,7 @@ def _plugin(env: Env, plugin_id: str, rows: list[dict[str, Any]], usage: Usage, 
         },
     )
     item.extra["has_mcp"] = bool(item.extra["servers"])
-    _sum_up(item)
+    sum_up(item)
     others = sum(1 for i in installs if i.project and not i.extra["stale"])
     if item.scope is Scope.USER and others:
         item.labels.append(f"also installed in {others} project{'s' if others > 1 else ''}")

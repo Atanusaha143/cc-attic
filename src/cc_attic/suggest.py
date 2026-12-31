@@ -10,6 +10,7 @@ from cc_attic.model import Item, Kind, Scope
 from cc_attic.scan.projects import Missing
 
 Verdict = tuple[bool, str]
+_NEEDED = ("readme.md", "agents.md", "skill.md")  # read by people and tools without leaving a trace
 
 
 def _days(since: datetime | None, now: datetime) -> int | None:
@@ -86,25 +87,57 @@ def _mcp(item: Item, records: int | None, settings: Mapping[str, Any], now: date
     return True, f"no use in {min(known, records or 0)} days"
 
 
+def whole_project(item: Item, settings: Mapping[str, Any], now: datetime) -> bool:
+    """Whether the project itself is unused, and not only some files in it."""
+    last = _days(item.use.last if item.use else None, now)
+    return last is not None and last >= settings["project_days"] and not _blocked(item)
+
+
+def _blocked(item: Item) -> str:
+    """Why an unused project should stay."""
+    found = item.extra.get("repo")
+    if item.extra.get("runs"):
+        return str(item.extra["runs"][0])
+    if found and (found.is_worktree or found.linked):
+        return "it is a git worktree" if found.is_worktree else "it has git worktrees"
+    return "it holds other projects" if item.extra.get("holds_projects") else ""
+
+
 def _project(item: Item, records: int | None, settings: Mapping[str, Any], now: datetime) -> Verdict:
     last = _days(item.use.last if item.use else None, now)
-    unused = last is not None and last >= settings["project_days"]
-    if unused:
-        found = item.extra.get("repo")
-        if item.extra.get("runs"):
-            blocked = item.extra["runs"][0]
-        elif found and (found.is_worktree or found.linked):
-            blocked = "it is a git worktree" if found.is_worktree else "it has git worktrees"
-        else:
-            blocked = "it holds other projects" if item.extra.get("holds_projects") else ""
-        if not blocked:
-            return True, f"not used for {last} days"
-    old = [
-        d for _, changed in item.extra.get("output", ()) if (d := _days(changed, now) or 0) >= settings["output_days"]
-    ]
-    if old:
-        return True, f"has tool output that hasn't changed for {min(old)} days"
-    return False, f"not used for {last} days, but {blocked}" if unused else ""
+    if whole_project(item, settings, now):
+        return True, f"not used for {last} days"
+    unused = item.extra.get("unused")  # known a little later, and without what is kept or in git
+    if unused is None:
+        dates = [changed for _, changed in item.extra.get("output", ())]
+    else:
+        dates = [i.added for i in unused if i.kind is Kind.OUTPUT]
+    old = [d for changed in dates if (d := _days(changed, now) or 0) >= settings["output_days"]]
+    parts = [f"tool output that hasn't changed for {min(old)} days"] if old else []
+    if documents := sum(i.kind is Kind.DOC for i in unused or ()):
+        parts.append(f"{_plural(documents, 'document')} not used for {settings['doc_days']} days or more")
+    if parts:
+        return True, f"has {' and '.join(parts)}"
+    old_project = last is not None and last >= settings["project_days"]
+    return False, f"not used for {last} days, but {_blocked(item)}" if old_project else ""
+
+
+def _document(item: Item, records: int | None, settings: Mapping[str, Any], now: datetime) -> Verdict:
+    last = _days(item.use.last if item.use else item.added, now)
+    if last is None or last < settings["doc_days"] or item.name.lower() in _NEEDED:
+        return False, ""
+    if any(s.last for s in item.signs if s.since):
+        return True, f"not changed or opened for {last} days"
+    return (
+        True,
+        f"not changed for {last} days, and not opened by Claude in the {_plural(records or 0, 'day')} on record",
+    )
+
+
+def _output(item: Item, records: int | None, settings: Mapping[str, Any], now: datetime) -> Verdict:
+    last = _days(item.added, now)
+    old = last is not None and last >= settings["output_days"]
+    return old, f"not changed for {last} days" if old else ""
 
 
 def _job(item: Item, records: int | None, settings: Mapping[str, Any], now: datetime) -> Verdict:
@@ -130,6 +163,8 @@ _RULES: dict[Kind, Callable[[Item, int | None, Mapping[str, Any], datetime], Ver
     Kind.PLUGIN: _plugin,
     Kind.MCP: _mcp,
     Kind.PROJECT: _project,
+    Kind.DOC: _document,
+    Kind.OUTPUT: _output,
     Kind.JOB: _job,
     Kind.ORPHAN_CHATS: _orphan,
     Kind.MARKETPLACE: lambda item, *_: (True, "nothing is installed from it"),

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Container, Iterable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -13,16 +13,19 @@ from typing import Any
 
 from cc_attic.claude_cli import ClaudeCli
 from cc_attic.env import Env
+from cc_attic.facts import leftover_size
 from cc_attic.files import Unreadable, disk_size
 from cc_attic.gitinfo import Owned, difference
-from cc_attic.model import Item, Kind, Scope, Use
+from cc_attic.model import Item, Kind, Scope, Sign, Use
 from cc_attic.scan.data import scan_data
 from cc_attic.scan.mcp import scan_mcp
-from cc_attic.scan.plugins import group_missing, scan_plugins
-from cc_attic.scan.projects import runs_from, scan_projects, setup_texts
+from cc_attic.scan.parts import Group, files_inside, project_parts
+from cc_attic.scan.plugins import group_missing, scan_plugins, sum_up
+from cc_attic.scan.projects import runs_from, scan_projects, setup_needs
 from cc_attic.scan.skills import scan_skills
+from cc_attic.signs import add_signs
 from cc_attic.store import Store
-from cc_attic.suggest import suggest
+from cc_attic.suggest import suggest, whole_project
 from cc_attic.usage import Usage, scan_usage
 
 HAS_USE = (Kind.SKILL, Kind.AGENT, Kind.COMMAND, Kind.PLUGIN, Kind.MCP)
@@ -39,10 +42,51 @@ class Inventory:
 
 def judge(inv: Inventory, item: Item) -> None:
     item.suggested, item.reason = suggest(item, inv.usage.since, inv.settings, inv.now)
+    if item.kind is Kind.PROJECT:
+        item.extra["only_parts"] = item.suggested and not whole_project(item, inv.settings, inv.now)
+
+
+def drop(inv: Inventory, gone: Container[str]) -> None:
+    """Takes away what was moved, so that the list is right without looking at everything again."""
+    folders = {i.path for i in inv.items if i.kind is Kind.PROJECT and i.id in gone}
+    left = []
+    for item in inv.items:
+        if item.id in gone or (item.project in folders and item.kind is not Kind.PLUGIN):
+            continue
+        if any(c.id in gone for c in item.children):
+            item.children = [c for c in item.children if c.id not in gone]
+            if not item.children:
+                continue
+            sum_up(item)
+        if item.kind is Kind.PROJECT:
+            item.extra["unused"] = [i for i in item.extra.get("unused", ()) if i.id not in gone]
+            judge(inv, item)
+        left.append(item)
+    inv.items = left
+
+
+def judge_files(inv: Inventory, project: Item, items: Iterable[Item]) -> None:
+    for item in items:
+        if item.kind in (Kind.DOC, Kind.OUTPUT) and not project.kept:
+            item.extra["unread"] = bool(inv.usage.errors)
+            judge(inv, item)
+
+
+def look_inside(inv: Inventory, env: Env, project: Item, store: Store) -> list[Group]:
+    """Everything in a project, with what looks unused in it."""
+    groups = project_parts(env, inv.usage, project, store)
+    judge_files(inv, project, [i for g in groups for i in g.items])
+    return groups
+
+
+def _unused_inside(inv: Inventory, project: Item, store: Store) -> list[Item]:
+    items = files_inside(inv.usage, project, store)
+    judge_files(inv, project, items)
+    return [i for i in items if i.suggested]
 
 
 def _order(item: Item) -> tuple[bool, int, str]:
-    return not item.suggested, -(item.size or 0), item.name.lower()
+    return not item.suggested, -(leftover_size(item) if item.suggested else item.size or 0), item.name.lower()
 
 
 def _some(names: Sequence[str]) -> str:
@@ -82,11 +126,10 @@ def _label_skills(items: Iterable[Item], plugins: Iterable[Item], recent: dateti
 
 def _project_facts(env: Env, projects: Sequence[Item], old: datetime) -> None:
     """What runs from each project, and its tool output that isn't in git. Raises Unreadable."""
-    setup = setup_texts(env)
-
+    needs = setup_needs(env, [p.path for p in projects])
     by_path = {p.path: p for p in projects}
     for item in projects:
-        item.extra["runs"] = runs_from(env, item.path, setup)
+        item.extra["runs"] = runs_from(env, item.path, needs)
         copies = [by_path[c].extra["repo"] for c in item.extra["copies"]]
         item.extra["copies_say"] = [f"{env.short(c.root)} {difference(item.extra['repo'], c)}" for c in copies]
         output = item.extra["output"]
@@ -98,10 +141,13 @@ def _project_facts(env: Env, projects: Sequence[Item], old: datetime) -> None:
 def _remember(store: Store, items: Iterable[Item], now: datetime) -> None:
     """Claude Code forgets old chats. This app doesn't forget when something was last used."""
     for item in items:
-        if item.kind in HAS_USE:
-            last = store.saw_use(item.id, item.use.last if item.use else None)
-            if last and (item.use is None or item.use.last != last):
-                item.use = Use(max(1, item.use.count if item.use else 0), last)
+        if item.kind in (*HAS_USE, Kind.PROJECT):
+            seen = item.use.last if item.use else None
+            last = store.saw_use(item.id, seen if seen and seen <= now else None)
+            if last and (seen is None or last > seen):
+                uses = item.use.count if item.use else 0
+                item.use = Use(uses if item.kind is Kind.PROJECT else max(1, uses), last)
+                item.signs.append(Sign("Seen earlier by cc-attic", last))
         if item.kind is Kind.MCP:
             item.extra["first_seen"] = store.first_seen(item.id, now)
     store.save_seen()
@@ -127,8 +173,8 @@ def _unique(items: Iterable[Item]) -> None:
 def scan(env: Env, store: Store, now: datetime, say: Callable[[str], None] = lambda text: None) -> Inventory:
     """Everything except what takes long: sizes and the cost of plugins. Those come from fill()."""
     say("Reading your chats")
-    usage = scan_usage(env)
     settings = dict(store.settings)
+    usage = scan_usage(env, terminal=settings["terminal_history"] == "yes")
     inv = Inventory([], usage, list(usage.errors), now, settings)
 
     def part(what: str, read: Callable[[], list[Item]]) -> list[Item] | None:
@@ -158,6 +204,9 @@ def scan(env: Env, store: Store, now: datetime, say: Callable[[str], None] = lam
         if part("what runs from your projects", lambda: _project_facts(env, projects, old) or []) is None:
             unsure += projects
     everything = [*skills, *plugins, *servers, *(projects or ()), *data]
+    used = [*skills, *plugins, *servers]
+    if part("some signs of use", lambda: add_signs(env, usage, projects or [], used) or []) is None:
+        unsure = everything
     part("skill labels", lambda: _label_skills(skills, plugins, now - timedelta(days=settings["skill_days"])) or [])
     if usage.errors:
         unsure = everything
@@ -201,25 +250,31 @@ def fill(
 ) -> None:
     """Works out sizes and plugin costs. Calls `ready` in this thread for each item that is complete."""
 
-    def work(item: Item) -> tuple[int | None, int | None]:
+    def work(item: Item) -> tuple[int | None, int | None, list[Item]]:
         if stop():
-            return None, None
+            return None, None, []
+        unused = _unused_inside(inv, item, store) if item.kind is Kind.PROJECT else []
         size = item.size if item.size is not None else _size(item, stop)
         costly = item.kind is Kind.PLUGIN and "plugin_id" in item.extra
-        return size, _cost(item, cli) if costly else item.cost
+        return size, _cost(item, cli) if costly else item.cost, unused
 
     pool = ThreadPoolExecutor(6)
     try:
-        waiting: dict[Future[tuple[int | None, int | None]], Item] = {pool.submit(work, i): i for i in inv.items}
+        waiting: dict[Future[tuple[int | None, int | None, list[Item]]], Item] = {
+            pool.submit(work, i): i for i in inv.items
+        }
         for done in as_completed(waiting):
             if stop():
                 return
             item = waiting[done]
-            item.size, item.cost = done.result()
+            item.size, item.cost, unused = done.result()
             if item.kind is Kind.PLUGIN and "plugin_id" in item.extra:
                 unknown = "unknown" if item.cost is None else ""
                 item.cost_note = unknown or ("+ MCP" if item.extra.get("servers") and item.state != "off" else "")
+            if len(item.children) == 1:
+                item.children[0].size = item.size
             item.extra["filled"] = True
+            item.extra["unused"] = unused
             judge(inv, item)
             ready(item)
     finally:
