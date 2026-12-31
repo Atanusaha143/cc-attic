@@ -25,7 +25,7 @@ KEYS: Keys = [
     ("r", "restore it. On one file of several: only that file", ("r",)),
     ("enter", "show the files in it", ("enter",)),
     ("x", "delete it now. It asks first", ("x",)),
-    ("e", "empty the Trash. It asks first", ("e",)),
+    ("e", "delete everything listed here. It asks first", ("e",)),
     ("i", "all details", ("i",)),
     ("/", "search in the Trash", ("slash",)),
     ("?", "this help", ("question_mark",)),
@@ -145,7 +145,7 @@ class TrashScreen(Browser[None]):
 
     def show_bars(self) -> None:
         self.query_one(PickedBar).display = False
-        keys = [("↑↓", "move"), ("r", "restore"), ("x", "delete now"), ("e", "empty")]
+        keys = [("↑↓", "move"), ("r", "restore"), ("x", "delete now"), ("e", "delete all")]
         self.query_one(KeyBar).show(self.palette, [*keys, ("enter", "files"), ("?", "all keys"), ("esc", "back")])
 
     def details(self) -> RenderableType:

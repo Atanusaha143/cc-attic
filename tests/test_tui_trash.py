@@ -240,6 +240,17 @@ async def test_emptying_names_the_only_copies(home, bin):
     assert bin.titles() == set()
 
 
+async def test_the_help_says_that_only_what_is_listed_gets_deleted(home, bin):
+    bin.put("plain")
+    async with opened(home) as pilot:
+        await open_trash(pilot)
+        assert "e delete all" in " ".join(on_screen(pilot).split())
+        await pilot.press("question_mark")
+        await pilot.pause()
+        said = " ".join(on_screen(pilot).split())
+        assert "delete everything listed here. It asks first" in said and "empty the Trash" not in said
+
+
 async def test_emptying_without_only_copies_needs_no_word(home, bin):
     bin.put("plain")
     async with opened(home) as pilot:
