@@ -3,6 +3,7 @@ import time
 import pytest
 
 from cc_attic.cli import main
+from cc_attic.facts import only_copy
 from cc_attic.model import Scope
 from cc_attic.store import Store
 from cc_attic.tui.list_screen import SKILL_KINDS
@@ -98,9 +99,9 @@ async def test_a_group_folds_and_opens(stocked):
         await pilot.press("2", "g")
         await go_to(pilot, "someone/skills")
         await pilot.press("enter")
-        assert "Skill a" not in list_text(pilot) and pilot.app.main.current.name == "someone/skills"
+        assert "○ a" not in list_text(pilot) and pilot.app.main.current.name == "someone/skills"
         await pilot.press("enter")
-        assert "Skill a" in list_text(pilot)
+        assert "○ a" in list_text(pilot)
 
 
 async def test_a_plugin_opens_to_show_its_installs(home):
@@ -119,9 +120,9 @@ async def test_a_plugin_opens_to_show_its_installs(home):
 
 async def test_brackets_in_names_are_shown_as_they_are(stocked):
     async with opened(stocked) as pilot:
-        assert "[bold]x" in list_text(pilot) and "Has [red]brackets" in list_text(pilot)
+        assert "[bold]x" in list_text(pilot)
         await go_to(pilot, "[bold]x")
-        assert "[bold]x" in plain(pilot.app.main.details())
+        assert "[bold]x" in plain(pilot.app.main.details()) and "Has [red]brackets" in on_screen(pilot)
 
 
 async def test_the_list_shows_before_the_slow_details(stocked, monkeypatch):
@@ -351,3 +352,69 @@ async def test_the_total_counts_projects_and_the_path_shows_once(stocked):
         assert size_text(sum(i.size or 0 for i in items if i.name != "shared")) + " on disk" in on_screen(pilot)
         await go_to(pilot, "old-bot")
         assert plain(pilot.app.main.details(), 200).count("~/w/old-bot") == 1
+
+
+# one line for each thing
+
+
+def cards(pilot) -> dict[str, list[str]]:
+    """The lines of each row."""
+    screen = pilot.app.main
+    return {r.name: str(o.prompt).split("\n") for r, o in zip(screen.rows, screen.list.options, strict=True)}
+
+
+async def test_a_thing_takes_one_line_and_its_text_is_on_the_right(stocked):
+    async with opened(stocked, (170, 40)) as pilot:
+        await pilot.press("2")
+        rows = cards(pilot)
+        assert "Skill a" not in list_text(pilot) and "Checks" not in list_text(pilot)
+        assert len(rows["a"]) == len(rows["User, in every project"]) == 1
+        assert [name for name, lines in rows.items() if not lines[-1].strip()] == [
+            "checker",
+            "shared",
+        ]  # each group's end
+        await go_to(pilot, "a")
+        assert "Skill a" in on_screen(pilot)
+
+
+async def test_a_small_window_has_no_right_side_so_the_text_stays_in_the_list(stocked):
+    async with opened(stocked, (100, 40)) as pilot:
+        await pilot.press("2")
+        assert "Skill a" in list_text(pilot) and len(cards(pilot)["a"]) == 3
+
+
+@pytest.mark.parametrize("width", [112, 120, 130, 145, 146, 147, 160, 200])
+async def test_a_warning_is_never_cut_off(stocked, width):
+    async with opened(stocked, (width, 40)) as pilot:
+        await pilot.press("5")
+        await go_to(pilot, "shop")
+        risky = [r for r in pilot.app.main.rows if r.item and only_copy(r.item) and not r.item.lock]
+        middle = [line[26 : width - 44] for line in on_screen(pilot).splitlines()]
+        assert sum("may be the only copy" in line for line in middle) == len(risky) == 2
+        lines = [line for line in cards(pilot)["old-bot"] if line.strip()]
+        assert len(lines) == {112: 2, 200: 1}.get(width, len(lines)) and "Make a bot" not in list_text(pilot)
+
+
+async def test_a_mixed_list_says_what_each_thing_is(stocked):
+    async with opened(stocked, (170, 40)) as pilot:
+        for key in ("1", "7"):
+            await pilot.press(key)
+            text = list_text(pilot)
+            assert "cloud  plugin" in text and "old-bot  project" in text and "a  skill" in text
+        await pilot.press("2")
+        text = list_text(pilot)
+        assert "checker  agent" in text and "a  skill" not in text and "shared  in shop" in text
+        await pilot.press("5")
+        assert "old-bot  project" not in list_text(pilot)
+        await pilot.press("slash", *"cloud")
+        assert "cloud  plugin" in list_text(pilot)
+
+
+async def test_the_cursor_does_not_colour_the_empty_line_below(stocked):
+    async with opened(stocked, (100, 40)) as pilot:
+        await pilot.press("2")
+        await go_to(pilot, "a")
+        strips = pilot.app.screen._compositor.render_strips()
+        first = next(n for n, strip in enumerate(strips) if "❯ ○" in strip.text)
+        lifted = [any(s.style.bgcolor.name == pilot.app.palette.lift for s in strips[first + n]) for n in range(3)]
+        assert lifted == [True, True, False]

@@ -163,6 +163,15 @@ async def test_the_row_with_the_cursor_has_a_sign_and_only_its_name_is_bold(few)
         assert "b" in bold and "a" not in bold and "Skill b" not in bold
 
 
+async def test_what_follows_the_name_is_not_bold(few):
+    async with opened(few, (170, 40)) as pilot:
+        await go_to(pilot, "cloud")
+        row = next(r for y in range(12) if "❯" in (r := pilot.app.main.list.render_line(y)).text)
+        assert "cloud  plugin" in row.text
+        assert "cloud" in "".join(s.text for s in row if s.style and s.style.bold)
+        assert "plugin" not in "".join(s.text for s in row if s.style and s.style.bold)
+
+
 async def test_the_list_says_where_you_are_in_it(few):
     async with opened(few) as pilot:
         await pilot.press("2")

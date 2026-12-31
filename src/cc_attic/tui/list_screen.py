@@ -49,6 +49,16 @@ SHELVES: list[tuple[str, tuple[Kind, ...]]] = [
 ]
 SUGGESTED, EVERYTHING, TRASH = 0, len(SHELVES) - 2, len(SHELVES) - 1
 SIDE_LINES = [SUGGESTED, None, *range(1, EVERYTHING), None, EVERYTHING, None, TRASH]  # None is an empty line
+WORDS = {
+    Kind.MARKETPLACE: "marketplace",
+    Kind.MCP: "MCP server",
+    Kind.ORPHAN_CHATS: "chats",
+    Kind.JOB: "background job",
+    Kind.VERSION: "Claude Code version",
+    Kind.CACHE: "stored data",
+    Kind.MEMORY: "memory",
+}  # what an item is, where its own kind doesn't say it
+AROUND = 77  # columns that the other two boxes, the borders, the cursor and the scrollbar take
 SORTS = ["suggested", "size", "last use", "cost", "name"]
 GROUPS = ["scope", "source", "none"]
 NO_SOURCE = "No known source"
@@ -224,18 +234,20 @@ class ListScreen(Browser[None]):
             if name:
                 rows.append(Row(f"group:{name}", name, members=groups[name]))
                 if name in self._folded:
+                    rows[-1].last = True
                     continue
             for item in groups[name]:
                 rows.append(Row(item.id, item.name, item))
                 if item.id in self._opened:
                     rows += [Row(c.id, c.name, c, item) for c in item.children]
+            rows[-1].last = True
         return rows
 
     # drawing
 
     def card(self, row: Row) -> Card:
-        p, sign, gap = self.palette, self.sign(self.mark(row)), self.gap()
-        item = row.item
+        p, sign, item, wide = self.palette, self.sign(self.mark(row)), row.item, self.is_wide()
+        gap = self.gap() if row.last or not wide else []  # one line each, and space between the groups
         if item is None:
             fold = "▸" if row.name in self._folded else "▾"
             size = sum(i.size or 0 for i in row.members)
@@ -247,7 +259,8 @@ class ListScreen(Browser[None]):
             left = Text.assemble("  ", sign, (clean(row.name), p.dim if item.lock else p.fg))
             return Card([(left, Text("shared" if item.lock else item.state, p.dim)), *gap])
         number, stress = headline(item)
-        more = f"  in {clean(item.project.name)}" if item.project and item.kind in HAS_USE else ""
+        more = f"  {word}" if wide and (word := self._word(item)) else ""
+        more += f"  in {clean(item.project.name)}" if item.project and item.kind in HAS_USE else ""
         more += f"  {len(item.children)} installs" if len(item.children) > 1 else ""
         name = Text.assemble(sign, (clean(item.name), p.dim if item.lock else p.fg), (more, p.dim))
         last = span(item.use.last if item.use else None, self.app.now())
@@ -255,9 +268,6 @@ class ListScreen(Browser[None]):
         age = age_colour(p, (self.app.now() - item.use.last).days) if item.use and item.use.last else p.dim
         tokens = number.endswith("tokens")
         style = p.accent if tokens else p.fg if stress else p.dim
-        what = (
-            item.what if item.what and item.what != item.name else (self.app.env.short(item.path) if item.path else "")
-        )
         state = Text(item.state if item.state != "on" else "", p.dim)
         if inside := self.inside.get(item.id):
             state = Text(f"{len(inside)} picked inside", p.accent)
@@ -265,13 +275,23 @@ class ListScreen(Browser[None]):
             state = Text(f"{plural(len(unused), 'unused file')} inside, {size_text(leftover_size(item))}", p.accent)
         elif only_copy(item) and not item.lock:
             state = Text("may be the only copy", p.risk)
-        return Card(
-            [
-                (name, Text.assemble((used, age), "  ", (f"{number:>12}", style))),
-                (Text(f"  {clean(what)}", p.dim), state),
-                *gap,
-            ]
-        )
+        right = Text.assemble((used, age), "  ", (f"{number:>12}", style))
+        if not wide:  # nothing else shows what it is
+            place = self.app.env.short(item.path) if item.path else ""
+            what = item.what if item.what and item.what != item.name else place
+            return Card([(name, right), (Text(f"  {clean(what)}", p.dim), state), *gap])
+        if not state:
+            return Card([(name, right), *gap])
+        if name.cell_len + 2 + state.cell_len + 2 + right.cell_len <= self.app.size.width - AROUND:
+            return Card([(Text.assemble(name, "  ", state), right), *gap])
+        return Card([(name, right), (Text.assemble("  ", state), Text()), *gap])
+
+    def _word(self, item: Item) -> str:
+        """What it is, in lists where that isn't clear."""
+        if item.extra.get("missing_folders") or self._heading(item) == KINDS[item.kind]:
+            return ""
+        own = self.kind_filter[:1] if not self.search and not self.only_kept else ()
+        return "" if item.kind in own and item.kind is not Kind.ORPHAN_CHATS else WORDS.get(item.kind, item.kind)
 
     def nothing(self) -> str:
         if self.inv is None:

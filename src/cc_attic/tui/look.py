@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 
 from rich.console import Console
+from rich.segment import Segment
 from rich.style import Style as RichStyle
 from rich.text import Text
 from textual import events
@@ -180,11 +181,15 @@ class Card(Visual):
         here = bool(style.bold)  # only the row with the cursor is bold, see the styles below
         plain = style.rich_style + RichStyle(bold=False)
         for number, (left, right) in enumerate(self._lines[:height]):
+            if not left and not right:  # only space, so the cursor doesn't colour it
+                strips.append(Strip([Segment(" " * width, RichStyle())], width))
+                continue
             first = here and number == 0
             if first:
-                left = Text.assemble(left)
-                left.stylize("bold")
-            line = Text.assemble("❯ " if first else "  ", spread(width - 2, left, right))
+                left, start = Text.assemble(left), len(left.plain) - len(left.plain.lstrip())
+                end = left.plain.find("  ", start)  # what follows the name has more space before it
+                left.stylize("bold", 0, end if end > 0 else None)
+            line = Text.assemble("❯ " if first else "  ", spread(width - 3, left, right), " ")
             line.stylize_before(plain)
             strips.append(Strip(line.render(_CONSOLE)))
         return strips
@@ -199,6 +204,9 @@ class ItemList(OptionList):
         if self.app.no_color and self.has_focus and "option-list--option-highlighted" in component_classes:
             style += Style(reverse=True)  # without colour the cursor would be invisible
         return style
+
+    def render_line(self, y: int) -> Strip:
+        return super().render_line(y).apply_style(RichStyle(bgcolor=self.rich_style.bgcolor))  # behind empty lines
 
     def on_click(self, event: events.Click) -> None:
         index, at = event.style.meta.get("option"), event.get_content_offset(self)
@@ -318,7 +326,7 @@ ItemList, VerticalScroll {
 }
 ItemList { height: 1fr; border: none; padding: 0; background: $attic-bg; scrollbar-gutter: stable; }
 ItemList:focus { border: none; background: $attic-bg; background-tint: $attic-bg 0%; }
-ItemList > .option-list--option { padding: 0 1 0 0; }
+ItemList > .option-list--option { padding: 0; }
 ItemList > .option-list--option-hover { background: $attic-panel; }
 ItemList > .option-list--option-disabled { color: $attic-fg; }
 ItemList > .option-list--option-highlighted { background: $attic-panel; color: $attic-accent; text-style: bold; }

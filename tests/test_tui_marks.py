@@ -3,7 +3,7 @@ import pytest
 from cc_attic.settings import SETTINGS
 from cc_attic.store import Store
 from cc_attic.tui.dialogs import NoteDialog, SettingsDialog
-from tests.tui import go_to, list_text, names, on_screen, opened, plain, ready, said
+from tests.tui import go_to, list_text, names, on_screen, opened, ready, said
 
 
 @pytest.fixture
@@ -58,17 +58,16 @@ async def test_a_note_says_what_it_was_and_can_be_taken_away(two):
     async with opened(two) as pilot:
         await go_to(pilot, "a")
         await pilot.press("n", *"mine", "enter")
-        assert "mine" in list_text(pilot) and "Skill a" not in list_text(pilot)
-        assert "Mine." in plain(pilot.app.main.details())
+        assert "Mine." in on_screen(pilot) and "Skill a" not in on_screen(pilot)
     async with opened(two) as pilot:
-        assert "mine" in list_text(pilot)
         await go_to(pilot, "a")
+        assert "Mine." in on_screen(pilot)
         await pilot.press("n")
         assert isinstance(pilot.app.screen, NoteDialog)
         await pilot.press("escape")
-        assert "mine" in list_text(pilot)  # nothing changed
+        assert "Mine." in on_screen(pilot)  # nothing changed
         await pilot.press("n", *["backspace"] * 4, "enter")
-        assert "Skill a" in list_text(pilot)
+        assert "Skill a" in on_screen(pilot)
 
 
 async def test_a_note_on_a_group_is_refused_politely(two):
