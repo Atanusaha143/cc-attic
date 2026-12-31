@@ -20,8 +20,7 @@ from cc_attic.shell import Terminal, paths, programs, read_terminal
 from cc_attic.store import write_private
 
 _CWD = re.compile(rb'"cwd":"((?:[^"\\]|\\.)*)"')
-_FORMAT = 2  # change it when a cached chat holds something else
-_LOOKS_AROUND = 3  # a chat that reads more skills than this is only looking through them
+_FORMAT = 3  # change it when a cached chat holds something else
 
 
 @dataclass
@@ -36,7 +35,6 @@ class Session:
     created: set[Path] = field(default_factory=set)  # files Claude created
     files: dict[str, float] = field(default_factory=dict)  # files and folders Claude looked at, and when it last did
     programs: dict[str, float] = field(default_factory=dict)  # programs it ran
-    guides: dict[str, float] = field(default_factory=dict)  # skills, agents and commands it read itself
 
 
 @dataclass
@@ -49,7 +47,6 @@ class Usage:
     looks: list[dict[str, float]] = field(default_factory=list)  # what each chat looked at, its subagents included
     files: dict[str, datetime] = field(default_factory=dict)  # the same for all chats, set once projects are known
     programs: dict[str, datetime] = field(default_factory=dict)
-    guides: dict[str, datetime] = field(default_factory=dict)
     typed: dict[str, datetime] = field(default_factory=dict)  # commands such as /ship, without the /
     folders: dict[str, datetime] = field(default_factory=dict)  # where prompts were typed
     terminal: Terminal | None = None  # None when it must not be read
@@ -128,9 +125,6 @@ def _call(block: dict[str, Any], when: datetime | None) -> Call | None:
     return kind, name, str(block.get("id")), when.timestamp() if when else None
 
 
-_GUIDE = re.compile(r"/skills/[^/]+/SKILL\.md$|/(?:agents|commands)/.+\.md$")
-
-
 def _note(session: Session, block: dict[str, Any], home: str, folder: str, when: float) -> None:
     """Which files and programs a tool call used."""
     given = block.get("input")
@@ -138,8 +132,6 @@ def _note(session: Session, block: dict[str, Any], home: str, folder: str, when:
         return
     seen = {v for k in ("file_path", "notebook_path", "path") if isinstance(v := given.get(k), str)}
     seen = {os.path.normpath(os.path.join(folder, p)) for p in seen if p}
-    if block.get("name") == "Read":
-        session.guides |= {p: when for p in seen if _GUIDE.search(p)}
     if block.get("name") == "Bash" and isinstance(given.get("command"), str):
         seen |= paths(given["command"], home, folder)
         session.programs |= dict.fromkeys(programs(given["command"]), when)
@@ -196,8 +188,6 @@ def _read(path: Path, home: str) -> tuple[Session, list[Call]]:
         attached = row.get("attachment")
         if when and isinstance(attached, dict) and isinstance(attached.get("filename"), str):
             session.files[os.path.normpath(attached["filename"])] = when.timestamp()
-    if len(session.guides) > _LOOKS_AROUND:
-        session.guides = {}
     session.last = last_time(path) or modified(path)
     return session, calls
 
@@ -216,7 +206,6 @@ def _pack(session: Session, calls: list[Call]) -> dict[str, Any]:
         "created": sorted(map(str, session.created)),
         "files": session.files,
         "programs": session.programs,
-        "guides": session.guides,
         "calls": calls,
     }
 
@@ -225,7 +214,7 @@ def _unpack(path: Path, row: dict[str, Any]) -> tuple[Session, list[Call]]:
     first, last = (datetime.fromtimestamp(row[k], UTC) if row[k] is not None else None for k in ("first", "last"))
     cwd = Path(row["cwd"]) if row["cwd"] else None
     cwds, created = ({Path(p) for p in row[k]} for k in ("cwds", "created"))
-    seen = (row["files"], row["programs"], row["guides"])
+    seen = (row["files"], row["programs"])
     session = Session(row["id"], path, cwd, cwds, first, last, row["prompt"], created, *seen)
     return session, [tuple(c) for c in row["calls"]]
 
@@ -321,7 +310,7 @@ def scan_usage(env: Env, terminal: bool = True) -> Usage:
     usage.sessions = list(sessions.values())
     usage.since = min((m for s in usage.sessions if (m := modified(s.path))), default=None)
     usage.looks = list(looks.values())
-    usage.programs, usage.guides = latest(s.programs for s in every), latest(s.guides for s in every)
+    usage.programs = latest(s.programs for s in every)
     _read_prompts(env, usage)
     usage.terminal = read_terminal(env) if terminal else None
     uses = _uses(calls)

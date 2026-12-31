@@ -57,6 +57,7 @@ def test_a_skill_whose_program_runs_is_in_use(old):
     assert days(item) == 2
     assert signs(item) == {
         "Started as a skill": 175,
+        "Its files opened by Claude": None,
         "Its program, run by Claude": 2,
         "Its program, in your terminal": None,
     }
@@ -77,7 +78,7 @@ def test_a_word_that_is_not_an_installed_program_does_not_count(old):
     old.terminal((1, "graphify update"))
     item = find(look(old), "graphify")
     assert item.suggested
-    assert signs(item) == {"Started as a skill": 175}
+    assert signs(item) == {"Started as a skill": 175, "Its files opened by Claude": None}
 
 
 def test_everyday_commands_never_count_for_a_skill_with_that_name(home):
@@ -154,6 +155,77 @@ def test_reading_a_skill_counts_but_looking_through_all_of_them_does_not(home):
         "four",
         "five",
     ]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sed -n 1,20p ~/.claude/skills/one/notes.txt",
+        "node $HOME/.claude/skills/one/run.js x",
+        "cd ~ && uv run .claude/skills/one/scripts/check.py",
+    ],
+)
+def test_using_a_skills_files_in_a_command_counts(home, command):
+    home.age(home.skill("one"), 200)
+    home.session("/w", calls=[bash(command)], when=NOW - 2 * DAY)
+    item = find(look(home), "one")
+    assert (item.suggested, days(item)) == (False, 2)
+    assert signs(item)["Its files opened by Claude"] == 2
+
+
+def test_opening_a_member_where_the_pack_keeps_it_counts_for_both(home):
+    home.age(home.pack("big-pack", ["qa", "ship"]), 200)
+    home.session("/w", calls=[bash("cat ~/.claude/skills/big-pack/qa/SKILL.md")], when=NOW - 3 * DAY)
+    inv = look(home)
+    qa, ship, pack = (find(inv, n) for n in ("qa", "ship", "big-pack"))
+    assert (signs(qa)["Its files opened by Claude"], qa.suggested) == (3, False)
+    assert ship.use is None
+    assert (signs(pack)["Its skill qa used"], days(pack), pack.suggested) == (3, 3, False)
+
+
+def test_a_second_name_for_the_pack_itself_is_not_used_with_every_member(home):
+    folder = home.pack("big-pack", ["qa"])
+    home.link(str(home.claude / "skills/_big-pack-command/SKILL.md"), folder / "SKILL.md")
+    home.age(folder, 200)
+    home.session("/w", calls=[bash("cat ~/.claude/skills/big-pack/notes.txt")], when=NOW - 3 * DAY)
+    inv = look(home)
+    assert find(inv, "_big-pack-command").use is None and days(find(inv, "big-pack")) == 3
+    home.session("/x", calls=[bash("cat ~/.claude/skills/_big-pack-command/SKILL.md")], when=NOW - DAY)
+    assert days(find(look(home), "_big-pack-command")) == 1
+
+
+def test_a_pack_is_as_old_as_its_newest_member(home):
+    home.age(home.pack("big-pack", ["qa", "ship", "plan"]), 300)
+    ago = {name: (NOW - n * DAY).timestamp() * 1000 for name, n in (("qa", 200), ("ship", 150))}
+    home.claude_json(skillUsage={name: {"usageCount": 2, "lastUsedAt": at} for name, at in ago.items()})
+    pack = find(look(home), "big-pack")
+    assert (days(pack), pack.use.count) == (150, 4)
+    assert (pack.suggested, pack.reason) == (True, "last used 150 days ago")
+    assert signs(pack) == {"Started as a skill": None, "Its files opened by Claude": None, "Its skill ship used": 150}
+
+
+def test_the_number_of_uses_is_never_shown_where_no_use_was_seen(home):
+    home.age(home.pack("big-pack", ["qa"]), 300)
+    at = (NOW - 5 * DAY).timestamp() * 1000
+    home.claude_json(skillUsage={"qa": {"usageCount": 21, "lastUsedAt": at}})
+    inv = look(home)
+    pack, qa = (plain(about_item(find(inv, n), home.env, PALETTES["lamp"], NOW, "")) for n in ("big-pack", "qa"))
+    assert "21 times" not in pack and "Its skill qa used" in pack
+    assert "Started as a skill, 21 times" in qa
+
+
+def test_a_pack_without_any_use_says_so(home):
+    home.age(home.pack("big-pack", ["qa", "ship"]), 300)
+    pack = find(look(home), "big-pack")
+    assert (pack.use, pack.reason) == (None, "no use recorded for any of its 2 skills")
+
+
+def test_a_pack_and_its_members_are_one_when_a_chat_looks_around(home):
+    home.age(home.pack("big-pack", ["a1", "a2", "a3", "a4"]), 200)
+    home.session("/w", calls=[bash(f"cat ~/.claude/skills/{n}/SKILL.md", n) for n in ("a1", "a2", "a3", "a4")])
+    assert find(look(home), "a1").suggested  # four skills: only looking through them
+    home.session("/x", calls=[bash("ls ~/.claude/skills/a1 ~/.claude/skills/big-pack/a1 ~/.claude/skills/big-pack")])
+    assert not find(look(home), "a1").suggested  # one skill, by two names, and its pack
 
 
 def test_a_pack_counts_a_member_whose_program_runs(home):

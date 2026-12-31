@@ -39,7 +39,8 @@ def test_json_keys(home, run):
     assert row == {
         "id": "skill:user:x", "kind": "skill", "scope": "user", "name": "x", "path": str(home.claude / "skills/x"),
         "project": None, "source": "a/b", "size": row["size"], "last_used": None, "uses": 0,
-        "signs": [{"what": "Started as a skill", "last": None}], "suggested": True,
+        "signs": [{"what": "Started as a skill", "last": None}, {"what": "Its files opened by Claude", "last": None}],
+        "suggested": True,
         "reason": "no use recorded", "lock": None, "labels": [], "cost": 3, "state": "", "what": "Does things",
     }  # fmt: skip
     assert row["size"] > 0

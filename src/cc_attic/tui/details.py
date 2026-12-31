@@ -59,7 +59,8 @@ def _signs(item: Item, palette: Palette, now: datetime) -> Table:
     uses = item.use.count if item.use and item.kind in HAS_USE else 0
     for sign in sorted(item.signs, key=lambda s: -s.last.timestamp() if s.last else 0):
         nothing = f"not since {day(sign.since, now)}" if sign.since else "no record"
-        count = f", {uses} times" if uses > 1 and sign is item.signs[0] else ""  # only the first sign is counted
+        counted = sign is item.signs[0] and sign.last  # only the first sign is. A pack has the uses of its skills
+        count = f", {uses} times" if uses > 1 and counted else ""
         table.add_row(Text(_ago(sign.last, now) or nothing), Text(sign.what + count))
     return table
 

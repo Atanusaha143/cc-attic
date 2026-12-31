@@ -24,6 +24,7 @@ _PROGRAM = re.compile(
 _ABSOLUTE = re.compile(r"(?<![\w.:/~}\-$])(?:~|\$HOME|\$\{HOME\})?/[^\s\"'`<>|;:,()\\*?$\[\]{}]+")
 _WITH_SPACES = re.compile(r"([\"'])((?:~|\$HOME|\$\{HOME\})?/(?:(?! [/~$-])[^\"'\n*?])*)\1")
 _MARKDOWN = re.compile(r"(?<![\w./~}@+-])[\w.@+-][\w./@+-]*\.md\b")
+_SETUP = re.compile(r"(?<![\w./~}@+-])(?:[\w.@+-][\w./@+-]*/)?\.claude/[\w./@+-]+")
 _GOES = re.compile(r"(?:^|&&|;|\n)\s*(?:cd|pushd)\s+(?:--\s+)?(\"[^\"\n]+\"|'[^'\n]+'|[^\s;&|\"']+)")
 _NOT_WORK = re.compile(r"/(?:dev|proc|sys|usr|bin|sbin|etc|opt|tmp|var|private|System|Library)(?:/|$)")
 _SPACE = "\x00"
@@ -55,7 +56,7 @@ def programs(command: str) -> set[str]:
 
 
 def _full(path: str, home: str) -> str:
-    path = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/)", lambda _: home, path.replace(_SPACE, " "))
+    path = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)", lambda _: home, path.replace(_SPACE, " "))
     return os.path.normpath(path.rstrip("/.:,") or "/")
 
 
@@ -65,7 +66,8 @@ def _targets(command: str) -> Iterator[str]:
 
 
 def paths(command: str, home: str, folder: str = "") -> set[str]:
-    """The files and folders it names. Markdown files count from `folder` too, or from where a first `cd` goes."""
+    """The files and folders it names. Markdown files, and what is in a .claude folder, count from `folder` too, or from
+    where a first `cd` goes."""
     text = command[:_LONGEST].replace("\\ ", _SPACE)
     first = _GOES.match(text)
     found = {_full(m[2], home) for m in _WITH_SPACES.finditer(text)}
@@ -74,7 +76,8 @@ def paths(command: str, home: str, folder: str = "") -> set[str]:
     if first:
         folder = os.path.join(folder, _full(first[1].strip("\"'"), home))
     if folder:
-        found |= {os.path.normpath(os.path.join(folder, m[0])) for m in _MARKDOWN.finditer(text)}
+        named = [m[0] for look in (_MARKDOWN, _SETUP) for m in look.finditer(text)]
+        found |= {os.path.normpath(os.path.join(folder, name)) for name in named}
     return {p for p in found if p.startswith(home + "/") or not _NOT_WORK.match(p) and p != "/"}
 
 

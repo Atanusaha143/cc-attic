@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Container, Iterable, Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -19,6 +19,7 @@ from cc_attic.usage import Usage, latest
 OPENED = "Opened by Claude"
 TERMINAL = "In your terminal"
 LOOKS_AROUND = 8  # projects. In real work a chat touched 7 at most, and those that went through all of them 12
+LOOKS_THROUGH = 3  # skills, agents and commands. A chat that opens more of them is only looking through them
 _IN_SKILL = re.compile(r"\.claude/skills/([^/\s\"']+)/")
 _STARTED = {
     Kind.SKILL: "Started as a skill",
@@ -97,7 +98,44 @@ def _hook_sign(found: list[tuple[str, datetime]]) -> Sign:
 # skills, agents, commands, plugins and servers
 
 
-def _part_signs(item: Item, env: Env, usage: Usage, hooks: Hooks) -> list[Sign]:
+def _place(item: Item) -> str:
+    """Where a skill, agent or command really is, for example inside its pack."""
+    if item.kind is not Kind.SKILL:
+        return os.path.realpath(item.path)
+    real, pack = os.path.dirname(os.path.realpath(item.path / "SKILL.md")), item.extra["pack"]
+    if pack and real == os.path.realpath(item.path.parent / pack):  # only another name for the whole pack
+        return str(item.path)
+    return real
+
+
+def _parts_opened(usage: Usage, items: Iterable[Item]) -> dict[str, datetime]:
+    """When a file of each skill, agent and command was last opened or run, by its real place."""
+    places = {place: _place(i) for i in items for place in (str(i.path), _place(i))}
+    chats: list[dict[str, float]] = []
+    for files in usage.looks:
+        seen: dict[str, float] = {}
+        for name, when in files.items():
+            if found := _home_of(name, places):
+                seen[places[found]] = max(when, seen.get(places[found], 0))
+        if len(seen) <= LOOKS_THROUGH:
+            chats.append(seen)
+    return latest(chats)
+
+
+def _count_members(items: Sequence[Item]) -> None:
+    """Using a skill is using the pack it comes from."""
+    by_path = {i.path: i for i in items if i.kind is Kind.SKILL}
+    for pack in items:
+        found = [by_path.get(pack.path.parent / name) for name in pack.extra.get("pack_members", ())]
+        used = {i.name: i.use for i in found if i and i.use and i.use.last}
+        if used:
+            name = max(used, key=lambda n: used[n].last)
+            pack.signs.append(Sign(f"Its skill {name} used", used[name].last))
+            own = pack.use.count if pack.use else 0
+            pack.use = Use(own + sum(u.count for u in used.values()), newest(pack.signs))
+
+
+def _part_signs(item: Item, env: Env, usage: Usage, hooks: Hooks, opened: dict[str, datetime]) -> list[Sign]:
     signs = [Sign(_STARTED[item.kind], item.use.last if item.use else None)]
     if item.kind is Kind.PLUGIN:
         typed = [when for name, when in usage.typed.items() if name.startswith(f"{item.name}:")]
@@ -106,9 +144,7 @@ def _part_signs(item: Item, env: Env, usage: Usage, hooks: Hooks) -> list[Sign]:
         return signs
     if item.name in usage.typed and item.kind is not Kind.AGENT:
         signs.append(Sign(f"Typed as /{item.name}", usage.typed[item.name]))
-    guide = str(item.path / "SKILL.md" if item.kind is Kind.SKILL else item.path)
-    if read := usage.guides.get(guide):
-        signs.append(Sign("Read by Claude", read))
+    signs.append(Sign("Its files opened by Claude", opened.get(_place(item)), usage.since))
     if item.kind is Kind.SKILL:
         runs = list(hooks.get(f"skills/{item.name}", ())) if item.scope is Scope.USER else []
         if env.has_program(item.name):
@@ -125,8 +161,8 @@ def _part_signs(item: Item, env: Env, usage: Usage, hooks: Hooks) -> list[Sign]:
 # projects and documents
 
 
-def _home_of(name: str, roots: set[str]) -> str | None:
-    """The innermost project that holds a file."""
+def _home_of(name: str, roots: Container[str]) -> str | None:
+    """The innermost of these places that holds a file."""
     while name not in roots:
         if name == (up := os.path.dirname(name)):
             return None
@@ -193,8 +229,10 @@ def document_signs(item: Item, usage: Usage) -> None:
 def add_signs(env: Env, usage: Usage, projects: Sequence[Item], others: Iterable[Item]) -> None:
     """Projects first, because a hook is only used as long as its project is."""
     _project_signs(projects, env, usage)
-    hooks = find_hooks(env, usage, projects)
+    hooks, others = find_hooks(env, usage, projects), list(others)
+    opened = _parts_opened(usage, [i for i in others if i.kind in (Kind.SKILL, Kind.AGENT, Kind.COMMAND) and i.path])
     for item in others:
         if item.kind in _STARTED and not item.extra.get("missing_folders"):
-            item.signs = _part_signs(item, env, usage, hooks)
+            item.signs = _part_signs(item, env, usage, hooks, opened)
             _count(item)
+    _count_members(others)
