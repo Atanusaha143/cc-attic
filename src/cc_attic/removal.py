@@ -19,7 +19,9 @@ from cc_attic.plugin_ops import PluginOps
 from cc_attic.scan.data import caches, versions
 from cc_attic.scan.parts import chat_paths
 from cc_attic.scan.projects import (
+    HAS_WORKTREES,
     SKILL_LINKED,
+    WORKTREE,
     Missing,
     Need,
     all_data_folders,
@@ -36,7 +38,6 @@ from cc_attic.usage import last_time, modified, newest_change, running, unknown_
 
 CHANGED = "it changed after the list was made. Press r to look again"
 RUNNING = "a Claude Code session is running here"
-WORKTREES = "other git worktrees depend on it"
 NOT_IN_GIT = ["it isn't in git"]
 BY_COMMAND = (Kind.PLUGIN, Kind.MCP, Kind.MARKETPLACE)
 _AFTERWARDS = {
@@ -130,7 +131,7 @@ def _look_into(env: Env, item: Item, found: Repo | None, check: Check) -> None:
                 raise Refused("it contains another project")
             inner = repo(place.parent)
             if inner and inner.linked:
-                raise Refused(WORKTREES)
+                raise Refused(HAS_WORKTREES)
             if inner and inner.only_copy:
                 name = clean(place.parent.name, 60)
                 check.only_copy.append(f"it holds the repository {name}: {', '.join(inner.only_copy)}")
@@ -150,9 +151,9 @@ def _project(item: Item, inv: Inventory, env: Env, store: Store, looked: Looked,
         raise Refused(runs[0])
     found = repo(path) if (path / ".git").exists() else None
     if found and found.is_worktree:
-        raise Refused("this is a git worktree")
+        raise Refused(WORKTREE)
     if found and found.linked:
-        raise Refused(WORKTREES)
+        raise Refused(HAS_WORKTREES)
     if any(is_within(cwd, path) for _, cwd, _ in _open_chats(env)):
         raise Refused(RUNNING)
     others = [i.path for i in inv.items if i.kind is Kind.PROJECT and i is not item and i.path.exists()]

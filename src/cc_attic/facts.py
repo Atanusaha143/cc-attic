@@ -33,6 +33,10 @@ _LOCKS = {
     "protected": "It's protected. cc-attic never removes it.",
     "not checked yet": "Moving jobs hasn't been tested with Claude Code yet, so they are only shown.",
     "running now": "It's in use right now.",
+    "this is a git worktree": "It's a git worktree, a second working folder of another repository. cc-attic only reads "
+    "git, so it can't remove it. Remove it in the app that made it, or with git. That can't be undone, and it also "
+    "deletes files that git ignores, such as .env.",
+    "other git worktrees depend on it": "It has git worktrees, and they stop working without it. Remove those first.",
 }
 
 

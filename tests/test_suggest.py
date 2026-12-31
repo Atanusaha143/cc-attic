@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from cc_attic.gitinfo import Repo
 from cc_attic.model import Item, Kind, Sign, Use
 from cc_attic.scan.projects import Missing
 from cc_attic.store import DEFAULTS
@@ -157,3 +158,9 @@ def test_kept_locked_and_unread_items_are_never_suggested(change):
 def test_every_period_is_a_setting():
     assert not suggest(skill(last=95), _ago(200), DEFAULTS | {"skill_days": 120}, NOW)[0]
     assert suggest(project(last=100), _ago(200), DEFAULTS | {"project_days": 90}, NOW)[0]
+
+
+def test_old_output_in_a_worktree_is_still_suggested():
+    side = project(400, output=[(Path("/w/out"), _ago(200))], repo=Repo(Path("/w"), is_worktree=True))
+    side.lock = "this is a git worktree"
+    assert suggest(side, _ago(400), DEFAULTS, NOW) == (True, "has tool output that hasn't changed for 200 days")

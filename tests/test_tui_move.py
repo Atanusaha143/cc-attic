@@ -15,7 +15,7 @@ from cc_attic.tui.dialogs import TextDialog
 from cc_attic.tui.project_screen import ProjectScreen
 from cc_attic.words import size_text
 from tests.fakehome import DAY, NOW, snapshot
-from tests.tui import go_to, names, on_screen, opened, ready, said
+from tests.tui import go_to, names, on_screen, opened, plain, ready, said
 
 
 @pytest.fixture
@@ -472,3 +472,25 @@ async def test_a_project_shows_how_to_remove_what_is_in_it(stocked):
         assert keys(pilot).startswith("space pick t move to Trash enter open p read") and keys(pilot).endswith(
             "esc back"
         )
+
+
+async def test_a_worktree_says_why_it_stays_before_it_is_picked(stocked):
+    side = stocked.worktree(stocked.at("w/shop"), "w/side")
+    stocked.session(side, "s9")
+    stocked.write(side, "specs/new.md")
+    async with opened(stocked) as pilot:
+        await pilot.press("5")
+        await go_to(pilot, "side")
+        about = " ".join(plain(pilot.app.main.details(), 200).split())
+        assert "git -C ~/w/shop worktree remove ~/w/side" in about and "only copy" not in about
+        await pilot.press("space")
+        assert not pilot.app.main.selected and "git -C ~/w/shop worktree remove ~/w/side" in said(pilot)
+        await go_to(pilot, "side")
+        await pilot.press("enter")
+        await ready(pilot)
+        await go_to(pilot, f"project:{side}")
+        await pilot.press("space")
+        assert not pilot.app.screen.selected
+        await go_to(pilot, "group:specs")
+        await pilot.press("space")
+        assert [i.name for i in pilot.app.screen.picked_items()] == ["new.md"]  # what is in it can still go

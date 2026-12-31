@@ -87,7 +87,7 @@ def about_item(item: Item, env: Env, palette: Palette, now: datetime, trash_days
         part("Kept by you", ["It's never suggested, and it can't be picked."], p.good)
     elif item.lock:
         part("Locked", [why_locked(item)], p.cool)
-    elif item.reason:
+    if item.reason and not item.kept and (item.suggested or not item.lock):
         part(
             "Why it's here" if item.suggested else "Status", [sentence(item.reason)], p.accent if item.suggested else ""
         )

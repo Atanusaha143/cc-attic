@@ -80,10 +80,12 @@ cca settings      # see and change the settings, such as the number of days
 
 ## What it never touches
 
-Claude's memory, your settings, `CLAUDE.md` files, credentials, hooks, key bindings, and anything that belongs to a git
-repository, unless you move that whole project. A project stays when something else needs it, such as an MCP server that
-runs from it, settings that are linked from it, or another git worktree. It never runs in the background and sends nothing anywhere. Only the
-`claude` command may use the network, for example to install a plugin again.
+Claude's memory, your settings, `CLAUDE.md` files, credentials, hooks, key bindings, and anything that belongs to a
+git repository, unless you move that whole project. A project stays when something else needs it, such as an MCP
+server that runs from it, settings that are linked from it, or another git worktree. It only reads git and never
+changes a repository, so a worktree has to be removed with git or the app that made it. It never runs in the
+background and sends nothing anywhere. Only the `claude` command may use the network, for example to install a plugin
+again.
 
 Its own files are in `~/.cc-attic`, readable only by you. The Trash can hold the settings of MCP servers you removed,
 including their passwords.

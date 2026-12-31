@@ -28,7 +28,7 @@ def suggest(item: Item, since: datetime | None, settings: Mapping[str, Any], now
     if item.kept:
         return False, "kept by you"
     rule = _RULES.get(item.kind)
-    if item.lock or rule is None:
+    if rule is None or (item.lock and item.kind is not Kind.PROJECT):  # files in a locked project can still go
         return False, item.reason
     return rule(item, _days(since, now), settings, now)
 

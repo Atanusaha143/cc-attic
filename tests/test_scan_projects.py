@@ -359,3 +359,25 @@ def test_a_standard_folder_in_another_spelling_is_never_listed(home):
     if not home.at("documents").exists():
         pytest.skip("this disk tells upper and lower case apart")
     assert names(scan(home, extra_places=[str(home.at("documents"))])) == set()
+
+
+# worktrees are only explained: git is never changed from here
+
+
+def test_a_worktree_is_locked_and_says_how_to_remove_it(home):
+    main = home.repo("w/a")
+    home.session(home.worktree(main, "w/side")), home.session(home.worktree(main, "w/my side")), home.session(main)
+    items = {i.name: i for i in scan(home)}
+    assert items["side"].lock == items["my side"].lock == "this is a git worktree"
+    assert items["side"].extra["command"] == "git -C ~/w/a worktree remove ~/w/side"
+    assert items["my side"].extra["command"] == f"git -C ~/w/a worktree remove '{home.at('w/my side')}'"
+    assert items["a"].lock == "other git worktrees depend on it" and "command" not in items["a"].extra
+
+
+def test_a_worktree_with_a_relative_link(home):
+    main = home.repo("w/a")
+    side = home.worktree(main, "w/side")
+    home.session(side)
+    (side / ".git").write_text("gitdir: ../a/.git/worktrees/side\n")
+    (item,) = [i for i in scan(home) if i.path == side]
+    assert item.extra["command"] == "git -C ~/w/a worktree remove ~/w/side" and "worktree of a" in item.labels

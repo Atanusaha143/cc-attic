@@ -51,3 +51,11 @@ def test_what_removing_means():
     project = item(Kind.PROJECT, path=Path("/w"), extra={"sessions": [1, 2]})
     assert "your code and its 2 chats" in if_removed(project, 30)[0]
     assert "nothing to restore" in if_removed(item(extra={"missing_folders": True}), 30)[0]
+
+
+def test_a_worktree_is_explained():
+    said = why_locked(item(lock="this is a git worktree", extra={"command": "git -C ~/a worktree remove ~/b"}))
+    assert "second working folder of another repository" in said and "cc-attic only reads git" in said
+    assert "also deletes files that git ignores, such as .env" in said
+    assert said.endswith("To do it yourself: git -C ~/a worktree remove ~/b")
+    assert "Remove those first" in why_locked(item(lock="other git worktrees depend on it"))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import tempfile
 from collections import defaultdict
@@ -41,6 +42,7 @@ STANDARD = frozenset(
     ("Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public", "Videos")
 )
 _STANDARD = frozenset(n.casefold() for n in STANDARD)
+WORKTREE, HAS_WORKTREES = "this is a git worktree", "other git worktrees depend on it"
 LINKED = "Claude Code's own files are linked from here"
 THEIRS_LINKED = "another project's setup is linked from here"
 SKILL_LINKED = "a skill is linked from here"
@@ -444,9 +446,27 @@ def _rows(links: dict[Path, set[str]]) -> dict[Path, list[Path]]:
     return rows
 
 
-def _worktree_label(path: Path) -> str:
+def _worktree_of(path: Path) -> Path | None:
     found = re.match(r"gitdir:\s*(.+)/\.git/worktrees/", read_text(path / ".git", 4096))
-    return f"worktree of {clean(Path(found[1]).name)}" if found else "worktree"
+    return Path(os.path.normpath(path / found[1])) if found else None
+
+
+def _typed(env: Env, path: Path) -> str:
+    """A path as it can be typed into a terminal."""
+    quoted = shlex.quote(str(path))
+    return env.short(path) if quoted == str(path) else quoted
+
+
+def _lock_worktrees(env: Env, item: Item, found: Repo) -> None:
+    """Moving one breaks its link to the repository, and only git could mend that."""
+    if found.is_worktree:
+        main = _worktree_of(item.path)
+        item.lock = WORKTREE
+        item.labels.append(f"worktree of {clean(main.name)}" if main else "worktree")
+        if main:
+            item.extra["command"] = f"git -C {_typed(env, main)} worktree remove {_typed(env, item.path)}"
+    elif found.linked:
+        item.lock = HAS_WORKTREES
 
 
 def _copies(items: Iterable[Item]) -> None:
@@ -465,7 +485,7 @@ def _copies(items: Iterable[Item]) -> None:
             item.labels.append(f"{len(item.extra['copies']) + 1} copies")
 
 
-def _project(path: Path, links: set[str], inside: list[Path], sessions: list[Session]) -> Item:
+def _project(env: Env, path: Path, links: set[str], inside: list[Path], sessions: list[Session]) -> Item:
     found = repo(path) if (path / ".git").exists() else None
     what, from_prompt = describe_project(path, sessions)
     newest, output = look_through(path)
@@ -481,8 +501,8 @@ def _project(path: Path, links: set[str], inside: list[Path], sessions: list[Ses
         extra={"links": links, "repo": found, "inside": inside, "copies": [], "sessions": sessions,
                "identity": found.identity if found else None, "output": output, "newest": newest},
     )  # fmt: skip
-    if found and found.is_worktree:
-        item.labels.append(_worktree_label(path))
+    if found:
+        _lock_worktrees(env, item, found)
     return item
 
 
@@ -497,7 +517,7 @@ def scan_projects(env: Env, usage: Usage, settings: Mapping[str, Any]) -> list[I
             if holders:
                 chats[max(holders, key=lambda p: len(p.parts))].append(session)
     with ThreadPoolExecutor(8) as pool:
-        items = list(pool.map(lambda p: _project(p, links[p], rows[p], chats[p]), sorted(rows)))
+        items = list(pool.map(lambda p: _project(env, p, links[p], rows[p], chats[p]), sorted(rows)))
     _copies(items)
     for item in items:
         item.extra["holds_projects"] = any(p in rows for p in item.extra["inside"])

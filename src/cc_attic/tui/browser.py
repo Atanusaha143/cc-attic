@@ -229,7 +229,7 @@ class Browser(Screen[Result]):
         can = {u.id for i in ([row.item] if row.item else row.members) for u in pickable(i)} if not blocked else set()
         if not can:
             title, why = self.why_not(row)
-            self.notify(why, title=title, severity="warning", markup=False)
+            self.notify(why, title=title, severity="warning", markup=False, timeout=max(5, len(why) / 20))
             return False
         self.pick(can, can <= self.selected)
         self.show_marks()
