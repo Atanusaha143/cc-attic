@@ -54,10 +54,11 @@ async def test_type_and_scope_filters_combine(stocked):
 async def test_every_shelf_can_be_reached_both_ways(stocked):
     async with opened(stocked) as pilot:
         seen = []
-        for _ in range(7):
+        await pilot.press("left")
+        for _ in range(8):  # the last one is the Trash
             seen.append(pilot.app.main.shelf)
-            await pilot.press("right")
-        assert seen == list(range(7)) and pilot.app.main.shelf == 0
+            await pilot.press("down")
+        assert seen == list(range(8)) and pilot.app.main.shelf == 0
         for n in range(7):
             await pilot.press(str(n + 1))
             assert pilot.app.main.shelf == n

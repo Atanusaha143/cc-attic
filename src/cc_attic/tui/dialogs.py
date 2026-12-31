@@ -111,7 +111,7 @@ class SettingsDialog(ModalScreen[bool]):
         changed = value != setting.default
         shown = Text(setting.text(value), f"bold {p.accent}" if changed else p.fg)
         default = Text(f"default {setting.text(setting.default)}" if changed else "", p.dim)
-        return Card([(Text(setting.name, f"bold {p.fg}"), shown), (Text(f"  {setting.what}", p.dim), default)])
+        return Card([(Text(setting.name, p.fg), shown), (Text(f"  {setting.what}", p.dim), default)])
 
     def _draw(self) -> None:
         p, rows = self._palette(), self.query_one(ItemList)

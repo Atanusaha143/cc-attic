@@ -6,6 +6,7 @@ from collections.abc import Iterable
 
 from rich.console import RenderableType
 from rich.text import Text
+from textual import events
 from textual.binding import Binding
 from textual.widgets import Static
 
@@ -18,7 +19,19 @@ from cc_attic.scan.plugins import sum_up
 from cc_attic.tui.browser import Browser, Keys, Row, pickable, units
 from cc_attic.tui.details import about_group, about_item, can_be_used
 from cc_attic.tui.dialogs import NoteDialog, SettingsDialog
-from cc_attic.tui.look import LOCKED, NOT_PICKED, PARTLY, Card, HeaderBar, KeyBar, PickedBar, headline, spread
+from cc_attic.tui.look import (
+    LOCKED,
+    NARROW,
+    NOT_PICKED,
+    PARTLY,
+    Card,
+    HeaderBar,
+    KeyBar,
+    PickedBar,
+    age_colour,
+    headline,
+    spread,
+)
 from cc_attic.tui.project_screen import ProjectScreen
 from cc_attic.tui.trash_screen import TrashScreen
 from cc_attic.words import size_text, span
@@ -32,14 +45,16 @@ SHELVES: list[tuple[str, tuple[Kind, ...]]] = [
     ("Projects", (Kind.PROJECT,)),
     ("Claude data", (Kind.ORPHAN_CHATS, Kind.JOB, Kind.VERSION, Kind.CACHE, Kind.MEMORY)),
     ("Everything", ()),
+    ("Trash", ()),
 ]
-SUGGESTED, EVERYTHING = 0, len(SHELVES) - 1
+SUGGESTED, EVERYTHING, TRASH = 0, len(SHELVES) - 2, len(SHELVES) - 1
+SIDE_LINES = [SUGGESTED, None, *range(1, EVERYTHING), None, EVERYTHING, None, TRASH]  # None is an empty line
 SORTS = ["suggested", "size", "last use", "cost", "name"]
 GROUPS = ["scope", "source", "none"]
 NO_SOURCE = "No known source"
 KEYS: Keys = [
     ("↑ ↓", "move", ("down", "up")),
-    ("← →", "previous or next shelf", ("right", "left")),
+    ("← →", "go to the shelves, and back to the list. In a small window: previous or next shelf", ("left", "right")),
     ("1 to 7", "go to a shelf", tuple("1234567")),
     ("space", "pick or unpick. On a group: everything in it", ("space",)),
     ("enter", "open a project or a plugin, or fold a group", ("enter",)),
@@ -68,14 +83,30 @@ def _inside_project(item: Item) -> bool:
     return bool(item.project and item.path and item.path != item.project and item.path.is_relative_to(item.project))
 
 
+class Side(Static, can_focus=True):
+    """The shelves. The list follows while you move through them."""
+
+    BINDINGS = [
+        Binding("up", "screen.next_shelf(-1)", show=False),
+        Binding("down", "screen.next_shelf(1)", show=False),
+        Binding("enter", "screen.right", show=False),
+    ]
+
+    def on_click(self, event: events.Click) -> None:
+        at = event.get_content_offset(self)
+        shelf = SIDE_LINES[at.y] if at and at.y < len(SIDE_LINES) else None
+        if shelf is not None and isinstance(self.screen, ListScreen):
+            self.screen.action_shelf(shelf)
+
+
 class ListScreen(Browser[None]):
     KEYS = KEYS
-    SIDE = True
+    SIDE = Side
     PLACEHOLDER = "Search everything. enter: go to the list, esc: clear"
     BINDINGS = [
-        *(Binding(str(n + 1), f"shelf({n})", show=False) for n in range(len(SHELVES))),
-        Binding("left", "next_shelf(-1)", show=False),
-        Binding("right", "next_shelf(1)", show=False),
+        *(Binding(str(n + 1), f"shelf({n})", show=False) for n in range(TRASH)),
+        Binding("left", "left", show=False),
+        Binding("right", "right", show=False),
         Binding("k", "keep", show=False),
         Binding("o", "turn", show=False),
         Binding("z", "open_trash", show=False),
@@ -149,7 +180,7 @@ class ListScreen(Browser[None]):
     # which items are in the list
 
     def _on_shelf(self, shelf: int) -> list[Item]:
-        items = self.inv.items if self.inv else []
+        items = self.inv.items if self.inv and shelf != TRASH else []
         kinds = SHELVES[shelf][1]
         return [i for i in items if (i.kind in kinds if kinds else shelf == EVERYTHING or i.suggested)]
 
@@ -218,9 +249,10 @@ class ListScreen(Browser[None]):
         number, stress = headline(item)
         more = f"  in {clean(item.project.name)}" if item.project and item.kind in HAS_USE else ""
         more += f"  {len(item.children)} installs" if len(item.children) > 1 else ""
-        name = Text.assemble(sign, (clean(item.name), p.dim if item.lock else f"bold {p.fg}"), (more, p.dim))
+        name = Text.assemble(sign, (clean(item.name), p.dim if item.lock else p.fg), (more, p.dim))
         last = span(item.use.last if item.use else None, self.app.now())
         used = last or ("no use seen" if can_be_used(item) else "")
+        age = age_colour(p, (self.app.now() - item.use.last).days) if item.use and item.use.last else p.dim
         tokens = number.endswith("tokens")
         style = p.accent if tokens else p.fg if stress else p.dim
         what = (
@@ -235,7 +267,7 @@ class ListScreen(Browser[None]):
             state = Text("may be the only copy", p.risk)
         return Card(
             [
-                (name, Text.assemble((used, p.dim), "  ", (f"{number:>12}", style))),
+                (name, Text.assemble((used, age), "  ", (f"{number:>12}", style))),
                 (Text(f"  {clean(what)}", p.dim), state),
                 *gap,
             ]
@@ -248,6 +280,8 @@ class ListScreen(Browser[None]):
             return f'Nothing found for "{self.search}".'
         if self.only_kept:
             return "You haven't marked anything to keep yet. Press k on an item to do that."
+        if self.shelf == TRASH:
+            return "Press enter to open the Trash."
         return "Nothing here. All tidy." if self.shelf == SUGGESTED else "Nothing here."
 
     def show_around(self) -> None:
@@ -262,29 +296,35 @@ class ListScreen(Browser[None]):
         right, busy = Text(), sentence(self.app.mover.busy).rstrip(".") if self.app.mover.busy else self._busy
         if busy:
             right.append(f"{busy}... ", p.dim)
-        elif self.app.size.width >= 84:
+        elif self.app.size.width >= NARROW:
             size = sum(i.size or 0 for i in items if not _inside_project(i))
             cost = sum(i.cost or 0 for i in items if i.scope in EVERYWHERE and i.state != "off")
             right = Text.assemble(
                 (size_text(size), f"bold {p.fg}"), (" on disk   ", p.dim), (f"{cost:,}", f"bold {p.fg}")
             )
             right.append(" tokens in every session ", p.dim)
-        crumb = SHELVES[self.shelf][0] if self.app.size.width < 84 else ""
+        crumb = SHELVES[self.shelf][0] if self.app.size.width < NARROW else ""
         self.query_one(HeaderBar).title(p, crumb, right)
 
+    @property
+    def on_shelves(self) -> bool:
+        return isinstance(self.focused, Side)
+
     def _show_side(self) -> None:
-        p, side = self.palette, Text()
-        for number, (name, _) in enumerate(SHELVES):
-            here = number == self.shelf and not self.search and not self.only_kept
+        p, lines = self.palette, []
+        for shelf in SIDE_LINES:
+            if shelf is None:
+                lines.append(Text())
+                continue
+            here = shelf == self.shelf and (self.on_shelves or not self.search and not self.only_kept)
             style = f"bold {p.accent}" if here else p.fg
-            count = Text(f"{len(self._on_shelf(number))} " if self.inv else "", style if here else p.dim)
-            side.append("\n" if number in (1, EVERYTHING) else "")
-            side.append_text(spread(22, Text(f"{'▌' if here else ' '} {name}", style), count))
-            side.append("\n")
-        count = Text(f"{self.app.mover.count} " if self.app.mover.count else "", p.dim)
-        side.append("\n")
-        side.append_text(spread(22, Text("  Trash", p.fg), count))
-        self.query_one("#side", Static).update(side)
+            many = self.app.mover.count or "" if shelf == TRASH else len(self._on_shelf(shelf)) if self.inv else ""
+            name = Text(f"{'❯' if here else ' '} {SHELVES[shelf][0]}", style)
+            line = spread(23, name, Text(str(many), style if here else p.dim))
+            if here and self.on_shelves:
+                line.stylize("reverse" if self.app.no_color else f"on {p.lift}")
+            lines.append(line)
+        self.query_one("#side", Static).update(Text("\n").join(lines))
 
     def _show_say(self) -> None:
         p, items = self.palette, self.shown_items()
@@ -304,6 +344,8 @@ class ListScreen(Browser[None]):
             )
             second = [f"{size_text(size)} on disk"] if size else []
             second += [tokens] if tokens else []
+        elif self.shelf == TRASH:
+            first, second = "Trash", [plural(self.app.mover.count, "thing") if self.app.mover.count else "empty"]
         else:
             first = SHELVES[self.shelf][0]
             second = [f"{len(left)} suggested" if left else "nothing suggested"] if items else []
@@ -327,13 +369,17 @@ class ListScreen(Browser[None]):
         text = Text.assemble((f"{count} picked", "bold"), f"     {size_text(size)} to free" if size else "")
         text.append(f"     {tokens}" if (tokens := tokens_text(whole, "fewer ")) else "")
         self.query_one(PickedBar).add_up(p, text if count else None, "t  move to Trash")
-        keys = [("space", "pick"), ("t", "move to Trash")]  # the most useful first: a small window drops the others
-        keys += [("u", "undo")] if self.app.mover.can_undo else []
-        keys += [("enter", "open")]
-        keys += [("o", "turn off or on")] if SHELVES[self.shelf][0] == "Plugins" else []
-        keys += [("←→", "shelf"), ("/", "search"), ("k", "keep"), ("z", "Trash"), ("q", "quit")]
-        keys += [("i", "details")] if not self.is_wide() else []
-        keys += [("n", "note"), ("s", "sort"), (",", "settings"), ("?", "all keys")]
+        undo = [("u", "undo")] if self.app.mover.can_undo else []
+        if self.on_shelves:
+            keys = [("↑↓", "shelf"), ("→", "open" if self.shelf == TRASH else "list"), ("t", "move to Trash"), *undo]
+            keys += [("/", "search"), ("z", "Trash"), ("q", "quit"), (",", "settings"), ("?", "all keys")]
+        else:  # the most useful first: a small window drops the others
+            keys = [("space", "pick"), ("t", "move to Trash"), *undo, ("enter", "open")]
+            keys += [("o", "turn off or on")] if SHELVES[self.shelf][0] == "Plugins" else []
+            keys += [("←→", "shelf") if self.app.size.width < NARROW else ("←", "shelves")]
+            keys += [("/", "search"), ("k", "keep"), ("z", "Trash"), ("q", "quit")]
+            keys += [("i", "details")] if not self.is_wide() else []
+            keys += [("n", "note"), ("s", "sort"), (",", "settings"), ("?", "all keys")]
         self.query_one(KeyBar).show(p, keys)
 
     def details(self) -> RenderableType:
@@ -345,6 +391,25 @@ class ListScreen(Browser[None]):
         back = self.app.mover.trash.way_back(row.item.kind)
         return about_item(row.item, self.app.env, self.palette, self.app.now(), back)
 
+    def show_details(self) -> None:
+        super().show_details()
+        places = [n for n, row in enumerate(self.rows) if not row.members and not row.parent]
+        at = self.list.highlighted
+        self.list.border_subtitle = f"{places.index(at) + 1} of {len(places)}" if at in places else ""
+
+    # moving between the shelves and the list
+
+    def on_descendant_focus(self) -> None:
+        self.query_one("#middle").set_class(not self.on_shelves, "here")
+        self._show_side()
+        self.show_bars()
+
+    def on_resize(self) -> None:
+        if self.app.size.width < NARROW and (self.on_shelves or self.shelf == TRASH):  # they are hidden now
+            self.list.focus()
+            self.shelf = SUGGESTED if self.shelf == TRASH else self.shelf
+        super().on_resize()
+
     def action_shelf(self, shelf: int) -> None:
         self.shelf, self.scope_filter, self.only_kept = shelf, None, False
         self.close_search()
@@ -352,6 +417,30 @@ class ListScreen(Browser[None]):
 
     def action_next_shelf(self, step: int) -> None:
         self.action_shelf((self.shelf + step) % len(SHELVES))
+
+    def action_left(self) -> None:
+        if self.app.size.width < NARROW:
+            self.action_shelf((self.shelf - 1) % TRASH)
+        else:
+            self.query_one("#side").focus()
+
+    def action_right(self) -> None:
+        if self.app.size.width < NARROW:
+            self.action_shelf((self.shelf + 1) % TRASH)
+        elif self.shelf == TRASH:
+            self.action_open_trash()
+        else:
+            self.list.focus()
+
+    def _in_list(self) -> bool:
+        """Keys for one thing only work in the list, where the cursor shows which one it is."""
+        if self.on_shelves:
+            self.notify("Press → first.", title="That works in the list")
+        return not self.on_shelves
+
+    def action_pick(self) -> None:
+        if self._in_list():
+            super().action_pick()
 
     def action_scope(self) -> None:
         here = {i.scope for i in self._on_shelf(self.shelf)} - {Scope.NONE}
@@ -432,6 +521,8 @@ class ListScreen(Browser[None]):
         self.rebuild()
 
     def action_turn(self) -> None:
+        if not self._in_list():
+            return
         row = self.current
         item = row.item if row else None
         if self.app.read_only:
@@ -479,7 +570,7 @@ class ListScreen(Browser[None]):
 
     def action_keep(self) -> None:
         row = self.current
-        if row is None:
+        if row is None or not self._in_list():
             return
         chosen = [row.item] if row.item else list(row.members)
         on = not all(i.kept for i in chosen)
@@ -497,6 +588,8 @@ class ListScreen(Browser[None]):
         self.rebuild(to_top=True)
 
     def action_note(self) -> None:
+        if not self._in_list():
+            return
         row = self.current
         item = row.item if row else None
         if row is None or item is None:

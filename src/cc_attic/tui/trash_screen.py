@@ -122,7 +122,7 @@ class TrashScreen(Browser[None]):
             return Card([(left, Text(f"{size_text(row.moved.size):>10}", p.dim)), *(self.gap() if last else [])])
         text, stress = self._left(entry)
         opens = "▾ " if entry.id in self._opened else "▸ " if len(entry.items) > 1 else "  "
-        left = Text.assemble((opens, p.dim), (clean(entry.title), f"bold {p.fg}"))
+        left = Text.assemble((opens, p.dim), (clean(entry.title), p.fg))
         size = size_text(entry.size) if entry.items else ""
         right = Text.assemble((text, p.accent if stress else p.dim), (f"{size:>10}", p.dim))
         note = Text("may be the only copy", p.risk) if entry.only_copy else Text()

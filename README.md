@@ -49,6 +49,7 @@ keep, and it's never suggested again.
 
 | Key | |
 | --- | --- |
+| `←` `→` | go to the shelves on the left, and back to the list. `↑` `↓` move in both |
 | `space` | pick something, or everything in a group |
 | `enter` | open a project or a plugin and pick single things inside |
 | `t` | move what you picked to the Trash. It shows everything first, and Cancel is preselected |

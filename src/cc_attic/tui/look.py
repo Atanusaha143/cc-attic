@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 
 from rich.console import Console
+from rich.style import Style as RichStyle
 from rich.text import Text
 from textual import events
 from textual.app import RenderResult
@@ -42,17 +43,36 @@ class Palette:
     good: str
     risk: str
     cool: str
+    warm: str
 
 
 PALETTES = {
     "lamp": Palette(True, "#181613", "#201d19", "#312b22", "#ebe3d5", "#a3988a", "#5f5749", "#f0b24a", "#a3bf83",
-                    "#ee8570", "#83b3b8"),
+                    "#ee8570", "#83b3b8", "#e8b04f"),
     "paper": Palette(False, "#fbf7ef", "#f3ecdf", "#e7dbc4", "#2d2820", "#5f5647", "#b3a78f", "#855000", "#3f6529",
-                     "#a03220", "#24606a"),
+                     "#a03220", "#24606a", "#7a5200"),
     "slate": Palette(True, "#10141b", "#161c26", "#243044", "#dbe4f0", "#93a1b6", "#4b586b", "#6cb6ff", "#7ecf9b",
-                     "#ff8a82", "#c3a6ff"),
+                     "#ff8a82", "#c3a6ff", "#e8b04f"),
 }  # fmt: skip
 PICKED, PARTLY, NOT_PICKED, KEPT, LOCKED = "●", "◐", "○", "◆", "╌"
+
+
+NARROW = 84  # below this width, the shelves are hidden
+
+
+def _mix(one: str, other: str, part: float) -> str:
+    pairs = ((int(one[i : i + 2], 16), int(other[i : i + 2], 16)) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(a * (1 - part) + b * part):02x}" for a, b in pairs)
+
+
+def age_colour(palette: Palette, days: int) -> str:
+    """From green to orange, the longer something wasn't used. Never red: that means "be careful"."""
+    p = palette
+    if days < 30:
+        return p.good
+    if days < 90:
+        return _mix(p.good, p.warm, 0.6)
+    return p.warm if days < 180 else _mix(p.warm, p.risk, 0.35 if days < 365 else 0.7)
 
 
 def css_variables(palette: Palette) -> dict[str, str]:
@@ -157,9 +177,15 @@ class Card(Visual):
 
     def render_strips(self, width: int, height: int | None, style: Style, options: RenderOptions) -> list[Strip]:
         strips = []
-        for left, right in self._lines[:height]:
-            line = spread(width, left, right)
-            line.stylize_before(style.rich_style)
+        here = bool(style.bold)  # only the row with the cursor is bold, see the styles below
+        plain = style.rich_style + RichStyle(bold=False)
+        for number, (left, right) in enumerate(self._lines[:height]):
+            first = here and number == 0
+            if first:
+                left = Text.assemble(left)
+                left.stylize("bold")
+            line = Text.assemble("❯ " if first else "  ", spread(width - 2, left, right))
+            line.stylize_before(plain)
             strips.append(Strip(line.render(_CONSOLE)))
         return strips
 
@@ -170,16 +196,23 @@ class ItemList(OptionList):
 
     def get_visual_style(self, *component_classes: str, partial: bool = False) -> Style:
         style = super().get_visual_style(*component_classes, partial=partial)
-        if self.app.no_color and "option-list--option-highlighted" in component_classes:
+        if self.app.no_color and self.has_focus and "option-list--option-highlighted" in component_classes:
             style += Style(reverse=True)  # without colour the cursor would be invisible
         return style
 
     def on_click(self, event: events.Click) -> None:
-        index = event.style.meta.get("option")
-        if index is not None and event.x < 4 and not self.options[index].disabled:
+        index, at = event.style.meta.get("option"), event.get_content_offset(self)
+        if index is not None and at and at.x < 4 and not self.options[index].disabled:
             event.prevent_default()  # a click on the mark picks; anywhere else on the row opens
             self.highlighted = index
             self.post_message(self.MarkClicked())
+
+
+class Divider(Widget):
+    """The line under a box's title. It reaches into the box's border on both sides."""
+
+    def render(self) -> RenderResult:
+        return "├" + "─" * (self.size.width - 2) + "┤"
 
 
 class Line(Widget):
@@ -229,7 +262,7 @@ class KeyBar(Widget):
 
     def _key(self, key: str, what: str) -> Text:
         p = self._palette
-        return Text.assemble((f" {key} ", f"bold {p.accent} on {p.lift}"), (f" {what}   ", p.dim))
+        return Text.assemble((key, f"bold {p.accent}"), (f" {what}   ", p.dim))
 
     def render(self) -> RenderResult:
         if not self._keys:
@@ -246,42 +279,61 @@ class KeyBar(Widget):
 
 CSS = """
 Screen { background: $attic-bg; color: $attic-fg; overflow: hidden; }
-HeaderBar { height: 3; padding: 1 1 0 1; }
+HeaderBar { height: 2; padding: 1 1 0 1; }
 #body { height: 1fr; }
-#side { width: 24; padding: 1 1; }
+#side { width: 26; height: 1fr; padding: 0 1 0 0; border: round $attic-faint; }
+#side:focus { border: round $attic-accent; }
 #middle { width: 1fr; }
-#say { height: auto; padding: 1 3 0 5; }
+#info { width: 44; }
+#say, #about {
+    height: auto; padding: 0 2;
+    border-top: round $attic-faint; border-left: round $attic-faint; border-right: round $attic-faint;
+}
+Divider { height: 1; color: $attic-faint; }
+#find-row { border-left: round $attic-faint; border-right: round $attic-faint; }
+#middle ItemList, #more {
+    border-left: round $attic-faint; border-right: round $attic-faint; border-bottom: round $attic-faint;
+    border-subtitle-color: $attic-dim; border-subtitle-background: $attic-bg;
+}
+#middle.here #say {
+    border-top: round $attic-accent; border-left: round $attic-accent; border-right: round $attic-accent;
+}
+#middle.here Divider { color: $attic-accent; }
+#middle.here #find-row { border-left: round $attic-accent; border-right: round $attic-accent; }
+#middle.here ItemList {
+    border-left: round $attic-accent; border-right: round $attic-accent; border-bottom: round $attic-accent;
+}
+#more { height: 1fr; padding: 0 2; }
 #find { display: none; height: 1; border: none; padding: 0; margin: 0; background: $attic-panel; }
 #find.on { display: block; }
-#find-row { height: auto; padding: 0 3 0 4; }
-#find-row.on { padding: 1 3 0 4; }
+#find-row { height: auto; padding: 0 2; }
 ItemList, VerticalScroll {
     scrollbar-size-vertical: 1; scrollbar-background: $attic-bg; scrollbar-background-hover: $attic-bg;
     scrollbar-background-active: $attic-bg; scrollbar-color: $attic-lift; scrollbar-color-hover: $attic-lift;
     scrollbar-color-active: $attic-accent;
 }
-VerticalScroll {
+.tall VerticalScroll {
     scrollbar-background: $attic-panel; scrollbar-background-hover: $attic-panel;
     scrollbar-background-active: $attic-panel;
 }
-ItemList { height: 1fr; border: none; padding: 1 1; background: $attic-bg; scrollbar-gutter: stable; }
+ItemList { height: 1fr; border: none; padding: 0; background: $attic-bg; scrollbar-gutter: stable; }
 ItemList:focus { border: none; background: $attic-bg; background-tint: $attic-bg 0%; }
-ItemList > .option-list--option { padding: 0 1; }
+ItemList > .option-list--option { padding: 0 1 0 0; }
 ItemList > .option-list--option-hover { background: $attic-panel; }
 ItemList > .option-list--option-disabled { color: $attic-fg; }
-ItemList > .option-list--option-highlighted, ItemList:focus > .option-list--option-highlighted {
-    background: $attic-lift; color: $attic-fg; text-style: none;
+ItemList > .option-list--option-highlighted { background: $attic-panel; color: $attic-accent; text-style: bold; }
+ItemList:focus > .option-list--option-highlighted {
+    background: $attic-lift; color: $attic-accent; text-style: bold;
 }
-#info { width: 42; background: $attic-panel; padding: 1 2; margin: 0 1 0 1; }
 .-medium #info, .-narrow #info, .-narrow #side { display: none; }
-.-narrow #say { padding: 1 1 0 5; }
 PickedBar { height: 1; background: $attic-accent; padding: 0 2 0 1; display: none; }
-KeyBar { height: 2; padding: 1 0 0 0; }
+KeyBar { height: 1; }
 ModalScreen { align: center middle; background: $attic-bg 70%; }
 .box {
     width: 76; max-width: 92%; height: auto; max-height: 90%; background: $attic-panel; padding: 1 3;
-    border-left: thick $attic-accent;
+    border: round $attic-accent;
 }
+.-low .box { padding: 0 3; }
 .wide { width: 100; }
 .wide ItemList { height: auto; background: $attic-panel; padding: 1 0 0 0; }
 .choices { height: 2; padding-top: 1; }

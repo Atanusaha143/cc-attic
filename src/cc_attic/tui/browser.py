@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
-from rich.console import RenderableType
+from rich.console import Group, RenderableType
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -26,6 +26,7 @@ from cc_attic.tui.look import (
     PARTLY,
     PICKED,
     Card,
+    Divider,
     HeaderBar,
     ItemList,
     KeyBar,
@@ -64,10 +65,16 @@ def pickable(item: Item) -> list[Item]:
     return [u for u in units(item) if not u.lock and not u.kept]
 
 
+def _parts(details: RenderableType) -> list[RenderableType]:
+    """Each piece on its own, so the first two can go above the line."""
+    return [p for one in details.renderables for p in _parts(one)] if isinstance(details, Group) else [details]
+
+
 class Browser(Screen[Result]):
     app: AtticApp
+    AUTO_FOCUS = "ItemList"
     KEYS: Keys = []
-    SIDE = False
+    SIDE: type[Static] | None = None
     PLACEHOLDER = "Search. enter: go to the list, esc: clear"
     BINDINGS = [
         Binding("space", "pick", show=False),
@@ -91,14 +98,18 @@ class Browser(Screen[Result]):
         yield HeaderBar()
         with Horizontal(id="body"):
             if self.SIDE:
-                yield Static(id="side")
-            with Vertical(id="middle"):
+                yield self.SIDE(id="side")
+            with Vertical(id="middle", classes="here"):
                 yield Static(id="say")
+                yield Divider()
                 with Horizontal(id="find-row"):
                     yield Input(placeholder=self.PLACEHOLDER, id="find")
                 yield ItemList()
-            with VerticalScroll(id="info", can_focus=False):
-                yield Static(id="details")
+            with Vertical(id="info"):
+                yield Static(id="about")
+                yield Divider()
+                with VerticalScroll(id="more", can_focus=False):
+                    yield Static(id="details")
         yield PickedBar()
         yield KeyBar()
 
@@ -201,8 +212,14 @@ class Browser(Screen[Result]):
         self.show_details()
 
     def show_details(self) -> None:
-        self.query_one("#details", Static).update(self.details())
-        self.query_one("#info").scroll_home(animate=False)
+        parts = _parts(self.details())
+        above, below = [*parts, Text()][:2], parts[2:]  # two lines, so this line is level with the one in the middle
+        if below and isinstance(below[0], Text):  # the line is gap enough
+            first = below.pop(0)
+            below = [first[1:], *below] if first.plain.startswith("\n") else [first, *below] if first.plain else below
+        self.query_one("#about", Static).update(Group(*above))
+        self.query_one("#details", Static).update(Group(*below))
+        self.query_one("#more").scroll_home(animate=False)
 
     def is_wide(self) -> bool:
         return self.app.size.width >= WIDE
@@ -307,11 +324,12 @@ class Browser(Screen[Result]):
     def close_search(self) -> None:
         self.search = ""
         find = self.query_one("#find", Input)
+        if self.focused is find:
+            self.list.focus()
         with self.prevent(Input.Changed):
             find.value = ""
         for part in ("#find", "#find-row"):
             self.query_one(part).remove_class("on")
-        self.list.focus()
 
     def action_back(self) -> None:
         if self.searching:

@@ -259,7 +259,7 @@ class ConfirmDialog(Question[list[Item]]):
         name, _, where = full_name(item).partition("  ")
         left = Text.assemble(
             (f"{mark} ", f"bold {p.dim if mark != PICKED else p.accent}"),
-            (clean(name), p.dim if check.refused else f"bold {p.fg}"), (f"  {clean(where)}" if where else "", p.dim),
+            (clean(name), p.dim if check.refused else p.fg), (f"  {clean(where)}" if where else "", p.dim),
         )  # fmt: skip
         lines = [(left, Text(size_text(item.size) if item.size else "", p.dim))]
         notes = [(f"stays: {check.refused}", p.dim)] if check.refused else []

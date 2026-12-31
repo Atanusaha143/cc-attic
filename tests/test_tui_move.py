@@ -431,7 +431,7 @@ async def test_it_says_that_nothing_is_deleted_while_the_period_is_unknown(stock
 # the keys at the bottom
 
 
-USEFUL = "space pick t move to Trash enter open ←→ shelf / search k keep z Trash q quit"
+USEFUL = "space pick t move to Trash enter open ← shelves / search k keep z Trash q quit"
 
 
 def keys(pilot) -> str:
@@ -442,8 +442,8 @@ def keys(pilot) -> str:
     ("width", "shown"),
     [
         (170, f"{USEFUL} n note s sort , settings ? all keys"),
-        (130, f"{USEFUL} ? all keys"),
-        (80, "space pick t move to Trash enter open ←→ shelf ? all keys"),
+        (110, f"{USEFUL} ? all keys"),
+        (80, "space pick t move to Trash enter open ←→ shelf / search ? all keys"),
     ],
 )  # fmt: skip
 async def test_the_most_useful_keys_come_first(stocked, width, shown):

@@ -20,7 +20,16 @@ from cc_attic.inventory import Inventory, fill, scan
 from cc_attic.store import Store
 from cc_attic.trash import single_instance
 from cc_attic.tui.list_screen import ListScreen
-from cc_attic.tui.look import CSS, PALETTES, Palette, ask_terminal_background, css_variables, pick_palette, themes
+from cc_attic.tui.look import (
+    CSS,
+    NARROW,
+    PALETTES,
+    Palette,
+    ask_terminal_background,
+    css_variables,
+    pick_palette,
+    themes,
+)
 from cc_attic.tui.moving import Mover
 
 SECOND_WINDOW = "cc-attic is open in another window. Only the first one can change things."
@@ -34,7 +43,8 @@ class AtticApp(App[None]):
     TITLE = "cc-attic"
     CSS = CSS
     ENABLE_COMMAND_PALETTE = False
-    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (84, "-medium"), (112, "-wide")]
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (NARROW, "-medium"), (112, "-wide")]
+    VERTICAL_BREAKPOINTS = [(0, "-low"), (24, "-high")]
     BINDINGS = [Binding("q", "quit", show=False)]
     main: ListScreen
 
