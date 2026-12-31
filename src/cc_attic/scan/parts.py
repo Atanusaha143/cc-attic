@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 
 from cc_attic.describe import heading
@@ -48,11 +47,6 @@ def _walk(project: Path) -> Iterator[tuple[Path, bool]]:
         yield from ((here / f, True) for f in sorted(folders) if f in TOOL_OUTPUT)
         folders[:] = sorted(f for f in folders if f not in TOOL_OUTPUT and not _skip(here / f))
         yield from ((here / f, False) for f in sorted(files) if f.lower().endswith(".md"))
-
-
-def output_folders(project: Path) -> list[tuple[Path, datetime | None]]:
-    """Folders that tools used with Claude Code wrote, with when they last changed."""
-    return [(path, newest_change(path)) for path, is_folder in _walk(project) if is_folder]
 
 
 def _is_spec(inside: Path) -> bool:

@@ -77,3 +77,42 @@ def test_background_workers_are_running_too(home):
 
 def test_server_key():
     assert server_key("claude.ai Google Drive") == "claude_ai_Google_Drive"
+
+
+def _no_reading(monkeypatch):
+    def boom(*args):
+        raise AssertionError("this file was read again")
+
+    monkeypatch.setattr("cc_attic.usage._read", boom)
+
+
+def test_unchanged_chats_are_not_read_again(home, monkeypatch):
+    sid = home.session("/w/a", calls=[("mcp__db__q", {}, "t1")], creates=["/w/a/x.md"], prompt="hi").stem
+    home.session("/w/a", sid=f"{sid}/subagents/agent-1", calls=[("Agent", {"subagent_type": "Explore"}, "t2")])
+    first = scan_usage(home.env)
+    _no_reading(monkeypatch)
+    assert scan_usage(home.env) == first and first.servers["db"].count == first.agents["Explore"].count == 1
+
+
+def test_a_changed_chat_is_read_again(home):
+    path = home.session("/w/a", calls=[("mcp__db__q", {}, "t1")])
+    scan_usage(home.env)
+    home.session("/w/a", sid=path.stem, calls=[("mcp__db__q", {}, "t1"), ("mcp__db__q", {}, "t2")])
+    assert scan_usage(home.env).servers["db"].count == 2
+
+
+def test_deleted_chats_are_forgotten(home):
+    path = home.session("/w/a", prompt="my words")
+    scan_usage(home.env)
+    cache = home.env.attic_dir / "chats.json"
+    assert "my words" in cache.read_text() and cache.stat().st_mode & 0o777 == 0o600
+    path.unlink()
+    assert scan_usage(home.env).sessions == [] and "my words" not in cache.read_text()
+
+
+def test_a_broken_cache_is_ignored(home):
+    home.session("/w/a", prompt="hi")
+    scan_usage(home.env)
+    for text in ("{", "[]", '{"format": 1, "chats": {"x": 5}}', '{"format": 99, "chats": []}'):
+        (home.env.attic_dir / "chats.json").write_text(text)
+        assert scan_usage(home.env).sessions[0].prompt == "hi"

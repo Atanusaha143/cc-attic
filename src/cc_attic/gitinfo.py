@@ -135,18 +135,39 @@ def repo(path: Path) -> Repo | None:
     )
 
 
+def difference(mine: Repo, other: Repo) -> str:
+    """How another copy of a repository differs from this one, in plain words."""
+    if mine.head == other.head:
+        found = "is at the same commit"
+    else:
+        ask = ("rev-list", "--left-right", "--count", f"{mine.head}...{other.head}")
+        counts = next((c for r in (mine.root, other.root) if (c := _line(r, *ask))), None)
+        if counts is None:
+            found = "has gone a different way"
+        else:
+            fewer, more = map(int, counts.split())
+            parts = _count(more, "more commit", "more commits") + _count(fewer, "commit less", "commits less")
+            found = "has " + " and ".join(parts)
+    return f"{found}, and {', '.join(other.only_copy)}" if other.only_copy else found
+
+
 def is_worktree(path: Path) -> bool:
     """A second checkout of a repository that lives elsewhere."""
     link = path / ".git"
     return link.is_file() and "/worktrees/" in read_text(link, 4096)
 
 
-def tracked(root: Path) -> set[Path] | None:
-    """Every file below `root` that belongs to its repository. None when git can't tell, which is not "none"."""
+def _tracked(root: Path) -> list[str] | None:
     out = _git(root, "ls-files", "-z")
     if out is None:
-        return None if any((p / ".git").exists() for p in (root, *root.parents)) else set()
-    return {root / os.fsdecode(name) for name in out.split(b"\0") if name}
+        return None if any((p / ".git").exists() for p in (root, *root.parents)) else []
+    return [f"{root}/{os.fsdecode(name)}" for name in out.split(b"\0") if name]
+
+
+def tracked(root: Path) -> set[Path] | None:
+    """Every file below `root` that belongs to its repository. None when git can't tell, which is not "none"."""
+    names = _tracked(root)
+    return None if names is None else {Path(n) for n in names}
 
 
 class Owned:
@@ -154,8 +175,14 @@ class Owned:
 
     def __init__(self, project: Path) -> None:
         self.project = project
-        self.files = tracked(project)
-        self.folders = {parent for file in self.files or () for parent in file.parents if parent != project}
+        names = _tracked(project)
+        self.files = None if names is None else set(names)
+        self.folders: set[str] = set()
+        for name in names or ():
+            folder = os.path.dirname(name)
+            while folder != str(project) and folder not in self.folders:
+                self.folders.add(folder)
+                folder = os.path.dirname(folder)
         self._real = Path(os.path.realpath(project))
 
     def lock(self, path: Path) -> str | None:
@@ -165,8 +192,8 @@ class Owned:
         real = Path(os.path.realpath(path.parent)) / path.name  # `.claude/skills` is often a link to another folder
         places = [path] + ([self.project / real.relative_to(self._real)] if real.is_relative_to(self._real) else [])
         for place in places:
-            above = (p for p in place.parents if p != self.project)
-            if place in self.files or place in self.folders or any(p in self.files for p in above):
+            above = (str(p) for p in place.parents if p != self.project)
+            if str(place) in self.files or str(place) in self.folders or any(p in self.files for p in above):
                 return "in git"
         return None
 

@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import time
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -81,32 +82,45 @@ def clean(text: str, limit: int = 200) -> str:
     return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
 
 
+def walk(folder: Path, skip: Container[str] = (), strict: bool = False) -> Iterator[os.DirEntry[str]]:
+    """Everything in a folder, at any depth, except what is inside folders called one of `skip`.
+
+    Links are not followed. `strict` raises an OSError when a part can't be read."""
+    waiting = [str(folder)]
+    while waiting:
+        try:
+            with os.scandir(waiting.pop()) as found:
+                entries = list(found)
+        except FileNotFoundError:
+            continue  # removed while we were looking
+        except OSError:
+            if strict:
+                raise
+            continue
+        for entry in entries:
+            if entry.name not in skip and entry.is_dir(follow_symlinks=False):
+                waiting.append(entry.path)
+            yield entry
+
+
 def disk_size(path: Path, stop: Callable[[], bool] = lambda: False) -> int | None:
     """Bytes used on disk, or None when part of it can't be read. Links are not followed."""
     seen: set[tuple[int, int]] = set()
-    total = 0
-
-    def add(st: os.stat_result) -> None:
-        nonlocal total
-        if st.st_nlink == 1 or (st.st_dev, st.st_ino) not in seen:
-            seen.add((st.st_dev, st.st_ino))
-            total += st.st_blocks * 512
-
-    def raise_it(error: OSError) -> None:
-        raise error
-
     try:
-        add(os.lstat(path))
-        if path.is_symlink() or not path.is_dir():
+        first = os.lstat(path)
+        total = first.st_blocks * 512
+        if not stat.S_ISDIR(first.st_mode):
             return total
-        for base, folders, files in os.walk(path, onerror=raise_it):
+        for entry in walk(path, strict=True):
             if stop():
                 return None
-            for name in folders + files:
-                try:
-                    add(os.lstat(os.path.join(base, name)))
-                except FileNotFoundError:
-                    pass  # removed while we were looking
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if st.st_nlink == 1 or (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                total += st.st_blocks * 512
     except OSError:
         return None
     return total

@@ -8,18 +8,18 @@ import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 from cc_attic.describe import describe_project
 from cc_attic.env import Env
-from cc_attic.files import Unreadable, clean, is_missing, read_dict, read_text
+from cc_attic.files import Unreadable, clean, is_missing, read_dict, read_text, walk
 from cc_attic.gitinfo import Repo, repo, repo_key
 from cc_attic.model import Item, Kind, Use
 from cc_attic.scan.plugins import dict_or_empty
-from cc_attic.usage import Session, Usage
+from cc_attic.usage import Session, Usage, newest_change, newest_file
 
 TOOL_OUTPUT = ("graphify-out", ".playwright-mcp", ".gstack")
 REBUILDABLE = frozenset(
@@ -175,21 +175,33 @@ def missing_state(path: Path, env: Env, usage: Usage, projects: Sequence[Item]) 
 # facts about one project
 
 
+def _look_through(project: Path) -> tuple[datetime | None, list[tuple[Path, datetime | None]]]:
+    """A project's newest file that isn't rebuildable, and the tool output in it with when that last changed."""
+    output = []
+
+    def note_output() -> Iterator[os.DirEntry[str]]:
+        for entry in walk(project, _NOT_WORK):
+            if entry.name in TOOL_OUTPUT and entry.is_dir(follow_symlinks=False):
+                output.append(Path(entry.path))
+            yield entry
+
+    newest = newest_file(note_output())
+    own = [p for p in sorted(output) if not any((q / ".git").exists() for q in _between(p, project))]
+    return newest, [(p, newest_change(p)) for p in own]
+
+
+def _between(path: Path, project: Path) -> list[Path]:
+    return [p for p in path.parents if p != project and p.is_relative_to(project)]
+
+
 def last_used(path: Path, repo: Repo | None, sessions: Sequence[Session]) -> datetime | None:
     """The latest of its last commit, its last chat, and its newest file that isn't rebuildable."""
-    newest = 0.0
-    for base, folders, files in os.walk(path):
-        folders[:] = [f for f in folders if f not in _NOT_WORK]
-        for name in files:
-            if name != ".DS_Store":
-                try:
-                    newest = max(newest, os.lstat(os.path.join(base, name)).st_mtime)
-                except OSError:
-                    continue
-    times = [s.last for s in sessions if s.last]
-    times += [repo.last_commit] if repo and repo.last_commit else []
-    times += [datetime.fromtimestamp(newest, UTC)] if newest else []
-    return max(times, default=None)
+    return _latest(_look_through(path)[0], repo, sessions)
+
+
+def _latest(newest: datetime | None, repo: Repo | None, sessions: Sequence[Session]) -> datetime | None:
+    times = [s.last for s in sessions] + [newest, repo.last_commit if repo else None]
+    return max((t for t in times if t), default=None)
 
 
 def data_folders(env: Env, usage: Usage, project: Path) -> list[Path]:
@@ -320,17 +332,18 @@ def _copies(items: Iterable[Item]) -> None:
 def _project(path: Path, links: set[str], inside: list[Path], sessions: list[Session]) -> Item:
     found = repo(path) if (path / ".git").exists() else None
     what, from_prompt = describe_project(path, sessions)
+    newest, output = _look_through(path)
     item = Item(
         id=f"project:{path}",
         kind=Kind.PROJECT,
         name=clean(path.name),
         path=path,
         project=path,
-        use=Use(len(sessions), last_used(path, found, sessions)),
+        use=Use(len(sessions), _latest(newest, found, sessions)),
         what=what,
         what_from_prompt=from_prompt,
         extra={"links": links, "repo": found, "inside": inside, "copies": [], "sessions": sessions,
-               "identity": found.identity if found else None},
+               "identity": found.identity if found else None, "output": output},
     )  # fmt: skip
     if found and found.is_worktree:
         item.labels.append(_worktree_label(path))

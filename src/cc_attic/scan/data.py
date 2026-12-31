@@ -13,7 +13,7 @@ from typing import Any
 
 from cc_attic.describe import describe_chats
 from cc_attic.env import Env
-from cc_attic.files import Unreadable, clean, disk_size, is_missing, read_dict, read_json, read_jsonl
+from cc_attic.files import Unreadable, clean, disk_size, is_missing, read_dict, read_json, read_jsonl, walk
 from cc_attic.model import Item, Kind, Use
 from cc_attic.scan.parts import PROTECTED, chat_paths
 from cc_attic.scan.projects import all_data_folders, encode, missing_state, opened_folders, root_of, same_name
@@ -80,10 +80,9 @@ def _job(folder: Path, live: set[str], pinned: bool, chats: set[str]) -> Item:
     changed = [t for t in (newest_change(folder), parse_time(record.get("updatedAt"))) if t]
     item.use = Use(1, max(changed, default=None))
     copy = folder / "parent-transcript.jsonl"
-    whole, own = disk_size(folder), 0
-    for path in folder.rglob("*"):
-        if path.is_file() and path not in (copy, folder / "state.json", folder / "timeline.jsonl"):
-            own += disk_size(path) or 0
+    known = {str(copy), str(folder / "state.json"), str(folder / "timeline.jsonl")}
+    files = [e.path for e in walk(folder) if e.path not in known and not e.is_dir(follow_symlinks=False)]
+    whole, own = disk_size(folder), sum(disk_size(Path(f)) or 0 for f in files)
     origin = record.get("forkParentSessionId")
     state = str(record.get("state") or "")
     item.size = whole

@@ -14,11 +14,10 @@ from typing import Any
 from cc_attic.claude_cli import ClaudeCli
 from cc_attic.env import Env
 from cc_attic.files import Unreadable, disk_size
-from cc_attic.gitinfo import Owned
+from cc_attic.gitinfo import Owned, difference
 from cc_attic.model import Item, Kind, Scope, Use
 from cc_attic.scan.data import scan_data
 from cc_attic.scan.mcp import scan_mcp
-from cc_attic.scan.parts import output_folders
 from cc_attic.scan.plugins import group_missing, scan_plugins
 from cc_attic.scan.projects import runs_from, scan_projects, setup_texts
 from cc_attic.scan.skills import scan_skills
@@ -38,7 +37,7 @@ class Inventory:
     settings: dict[str, Any] = field(default_factory=dict)
 
 
-def _judge(inv: Inventory, item: Item) -> None:
+def judge(inv: Inventory, item: Item) -> None:
     item.suggested, item.reason = suggest(item, inv.usage.since, inv.settings, inv.now)
 
 
@@ -85,16 +84,15 @@ def _project_facts(env: Env, projects: Sequence[Item], old: datetime) -> None:
     """What runs from each project, and its tool output that isn't in git. Raises Unreadable."""
     setup = setup_texts(env)
 
-    def look(item: Item) -> None:
+    by_path = {p.path: p for p in projects}
+    for item in projects:
         item.extra["runs"] = runs_from(env, item.path, setup)
-        output = output_folders(item.path)
+        copies = [by_path[c].extra["repo"] for c in item.extra["copies"]]
+        item.extra["copies_say"] = [f"{env.short(c.root)} {difference(item.extra['repo'], c)}" for c in copies]
+        output = item.extra["output"]
         if any(changed and changed < old for _, changed in output):
             owned = Owned(item.path)
-            output = [(path, changed) for path, changed in output if owned.lock(path) is None]
-        item.extra["output"] = output
-
-    with ThreadPoolExecutor(8) as pool:
-        list(pool.map(look, projects))
+            item.extra["output"] = [(path, changed) for path, changed in output if owned.lock(path) is None]
 
 
 def _remember(store: Store, items: Iterable[Item], now: datetime) -> None:
@@ -111,8 +109,10 @@ def _remember(store: Store, items: Iterable[Item], now: datetime) -> None:
 
 def apply_marks(store: Store, item: Item) -> None:
     item.kept, item.note = store.mark_for(item.id, item.extra.get("identity"))
-    if item.note:
-        item.what, item.what_from_prompt = item.note, False
+    found = item.extra.setdefault("found_what", (item.what, item.what_from_prompt))
+    item.what, item.what_from_prompt = (item.note, False) if item.note else found
+    if item.kind is Kind.PROJECT and item.path:
+        item.extra["kept_inside"] = store.kept_inside(item.path, {s.id for s in item.extra["sessions"]})
 
 
 def _unique(items: Iterable[Item]) -> None:
@@ -124,8 +124,9 @@ def _unique(items: Iterable[Item]) -> None:
             item.id += f"#{seen[item.id]}"
 
 
-def scan(env: Env, store: Store, now: datetime) -> Inventory:
+def scan(env: Env, store: Store, now: datetime, say: Callable[[str], None] = lambda text: None) -> Inventory:
     """Everything except what takes long: sizes and the cost of plugins. Those come from fill()."""
+    say("Reading your chats")
     usage = scan_usage(env)
     settings = dict(store.settings)
     inv = Inventory([], usage, list(usage.errors), now, settings)
@@ -140,12 +141,16 @@ def scan(env: Env, store: Store, now: datetime) -> Inventory:
         return None
 
     cli = ClaudeCli(env)
-    projects = part("projects", lambda: scan_projects(env, usage, settings))
-    folders = [p.path for p in projects or ()]
-    plugins = part("plugins", lambda: group_missing(env, scan_plugins(env, usage, cli))) or []
-    skills = part("skills", lambda: scan_skills(env, usage, folders)) or []
+    say("Looking at your projects, skills and plugins")
+    stored = "Claude Code's stored data"
+    with ThreadPoolExecutor(4) as pool:
+        plugins_later = pool.submit(part, "plugins", lambda: group_missing(env, scan_plugins(env, usage, cli)))
+        projects = part("projects", lambda: scan_projects(env, usage, settings))
+        folders = [p.path for p in projects or ()]
+        skills_later = pool.submit(part, "skills", lambda: scan_skills(env, usage, folders))
+        data_later = pool.submit(part, stored, lambda: scan_data(env, usage, projects or [], settings, now))
+        plugins, skills, data = (later.result() or [] for later in (plugins_later, skills_later, data_later))
     servers = part("MCP servers", lambda: scan_mcp(env, usage, plugins, folders)) or []
-    data = part("Claude Code's stored data", lambda: scan_data(env, usage, projects or [], settings, now)) or []
 
     unsure = [*data] if projects is None else []  # without projects, a moved one looks like it is gone
     if projects:
@@ -163,7 +168,7 @@ def scan(env: Env, store: Store, now: datetime) -> Inventory:
     for item in everything:
         for one in (item, *item.children):
             apply_marks(store, one)
-        _judge(inv, item)
+        judge(inv, item)
     inv.items = sorted(everything, key=_order)
     return inv
 
@@ -214,8 +219,9 @@ def fill(
             if item.kind is Kind.PLUGIN and "plugin_id" in item.extra:
                 unknown = "unknown" if item.cost is None else ""
                 item.cost_note = unknown or ("+ MCP" if item.extra.get("servers") and item.state != "off" else "")
-            _judge(inv, item)
+            item.extra["filled"] = True
+            judge(inv, item)
             ready(item)
     finally:
         pool.shutdown(cancel_futures=True)
-    inv.items.sort(key=_order)
+    inv.items = sorted(inv.items, key=_order)  # a new list, because the app may be reading the old one

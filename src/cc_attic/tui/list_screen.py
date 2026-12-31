@@ -1,0 +1,454 @@
+"""The main screen: shelves on the left, the list in the middle, details on the right."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from rich.console import RenderableType
+from rich.text import Text
+from textual.binding import Binding
+from textual.widgets import Static
+
+from cc_attic.facts import EVERYWHERE, only_copy, plural, tokens_text
+from cc_attic.files import clean
+from cc_attic.inventory import HAS_USE, Inventory, apply_marks, judge
+from cc_attic.model import Item, Kind, Scope
+from cc_attic.report import KINDS, SCOPES
+from cc_attic.tui.browser import Browser, Keys, Row, pickable, units
+from cc_attic.tui.details import about_group, about_item, can_be_used
+from cc_attic.tui.dialogs import NoteDialog, SettingsDialog
+from cc_attic.tui.look import LOCKED, NOT_PICKED, PARTLY, Card, HeaderBar, KeyBar, PickedBar, headline, spread
+from cc_attic.tui.project_screen import ProjectScreen
+from cc_attic.words import size_text, span
+
+SKILL_KINDS = (Kind.SKILL, Kind.AGENT, Kind.COMMAND)
+SHELVES: list[tuple[str, tuple[Kind, ...]]] = [
+    ("Suggested", ()),
+    ("Skills", SKILL_KINDS),
+    ("Plugins", (Kind.PLUGIN, Kind.MARKETPLACE)),
+    ("MCP servers", (Kind.MCP,)),
+    ("Projects", (Kind.PROJECT,)),
+    ("Claude data", (Kind.ORPHAN_CHATS, Kind.JOB, Kind.VERSION, Kind.CACHE, Kind.MEMORY)),
+    ("Everything", ()),
+]
+SUGGESTED, EVERYTHING = 0, len(SHELVES) - 1
+SORTS = ["suggested", "size", "last use", "cost", "name"]
+GROUPS = ["scope", "source", "none"]
+NO_SOURCE = "No known source"
+KEYS: Keys = [
+    ("↑ ↓", "move", ("down", "up")),
+    ("← →", "previous or next shelf", ("right", "left")),
+    ("1 to 7", "go to a shelf", tuple("1234567")),
+    ("space", "pick or unpick. On a group: everything in it", ("space",)),
+    ("enter", "open a project or a plugin, or fold a group", ("enter",)),
+    ("i", "all details", ("i",)),
+    ("k", "keep it, so it's never suggested. Again: stop keeping it", ("k",)),
+    ("K", "show only what you keep", ("K",)),
+    ("n", "write a note about what it was", ("n",)),
+    ("c", "show one scope, then the next", ("c",)),
+    ("g", "group by scope, by source, or not at all", ("g",)),
+    ("s", "sort by size, last use, cost or name", ("s",)),
+    ("/", "search everything", ("slash",)),
+    ("esc", "clear the search", ("escape",)),
+    ("r", "look again", ("r",)),
+    (",", "settings", ("comma",)),
+    ("?", "this help", ("question_mark",)),
+    ("q", "quit", ("q",)),
+]
+
+
+def _inside_project(item: Item) -> bool:
+    """Whether its size is already part of its project's size."""
+    return bool(item.project and item.path and item.path != item.project and item.path.is_relative_to(item.project))
+
+
+class ListScreen(Browser[None]):
+    KEYS = KEYS
+    SIDE = True
+    PLACEHOLDER = "Search everything. enter: go to the list, esc: clear"
+    BINDINGS = [
+        *(Binding(str(n + 1), f"shelf({n})", show=False) for n in range(len(SHELVES))),
+        Binding("left", "next_shelf(-1)", show=False),
+        Binding("right", "next_shelf(1)", show=False),
+        Binding("k", "keep", show=False),
+        Binding("K", "only_kept", show=False),
+        Binding("n", "note", show=False),
+        Binding("comma", "settings", show=False),
+        Binding("c", "scope", show=False),
+        Binding("g", "group", show=False),
+        Binding("s", "sort", show=False),
+        Binding("r", "again", show=False),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.inv: Inventory | None = None
+        self.shelf = SUGGESTED
+        self.scope_filter: Scope | None = None
+        self.only_kept = False
+        self.group_by, self.sort_by = GROUPS[0], SORTS[0]
+        self._folded: set[str] = set()
+        self._opened: set[str] = set()
+        self.inside: dict[str, list[Item]] = {}  # what is picked inside each project
+        self._ready: list[str] = []
+        self._busy = "Looking around"
+
+    # parts of the screen
+
+    def on_mount(self) -> None:
+        self.set_interval(0.15, self.flush)
+
+    @property
+    def kind_filter(self) -> tuple[Kind, ...]:
+        return SHELVES[self.shelf][1]
+
+    # what the app hands over
+
+    def say_busy(self, text: str) -> None:
+        self._busy = text
+        if self.inv is None:
+            self.rebuild()
+        else:
+            self._show_header()
+
+    def show(self, inv: Inventory) -> None:
+        self.app.inv = self.inv = inv
+        self._ready.clear()
+        self._busy = "Working out sizes"
+        self.selected &= {u.id for i in inv.items for u in pickable(i)}
+        self.inside = {k: parts for k, parts in self.inside.items() if any(i.id == k for i in inv.items)}
+        self.rebuild()
+
+    def ready(self, item: Item) -> None:
+        """Called from another thread for each item that is complete."""
+        self._ready.append(item.id)
+
+    def flush(self) -> None:
+        """Shows what came in. A few times a second, not once for each of hundreds of items."""
+        if not self._ready or not self.is_mounted:
+            return
+        done, self._ready = set(self._ready), []
+        for index, row in enumerate(self.rows):
+            if row.item and (row.parent or row.item).id in done or any(m.id in done for m in row.members):
+                self.list.replace_option_prompt_at_index(index, self.card(row))
+        self.show_around()
+
+    def finished(self) -> None:
+        self._busy = ""
+        self._ready.clear()
+        self.rebuild(to_top=not self.list.highlighted)  # sizes change the order; follow only a cursor that was moved
+
+    # which items are in the list
+
+    def _on_shelf(self, shelf: int) -> list[Item]:
+        items = self.inv.items if self.inv else []
+        kinds = SHELVES[shelf][1]
+        return [i for i in items if (i.kind in kinds if kinds else shelf == EVERYTHING or i.suggested)]
+
+    def _matches(self, item: Item) -> bool:
+        env = self.app.env
+        places = [env.short(p) for p in (item.path, item.project) if p]
+        text = " ".join([item.name, item.what, item.source or "", *places, *(c.name for c in item.children)])
+        return self.matches(text)
+
+    def shown_items(self) -> list[Item]:
+        if self.search:
+            items = [i for i in (self.inv.items if self.inv else []) if self._matches(i)]
+        elif self.only_kept:
+            items = [i for i in (self.inv.items if self.inv else []) if any(u.kept for u in (i, *i.children))]
+        else:
+            items = [i for i in self._on_shelf(self.shelf) if self.scope_filter in (None, i.scope)]
+        order = {
+            "size": lambda i: -(i.size or 0),
+            "last use": lambda i: i.use.last.timestamp() if i.use and i.use.last else 0,
+            "cost": lambda i: -(i.cost or 0),
+            "name": lambda i: i.name.lower(),
+        }.get(self.sort_by)
+        return sorted(items, key=order) if order else items
+
+    def _heading(self, item: Item) -> str:
+        if self.search or self.only_kept or self.group_by == "none":
+            return ""
+        if self.group_by == "source" and item.kind in HAS_USE:
+            return item.source or NO_SOURCE
+        if self.group_by == "source" or SHELVES[self.shelf][0] == "Claude data":
+            return KINDS[item.kind]
+        return SCOPES[item.scope] if self.kind_filter and item.scope is not Scope.NONE else ""
+
+    def make_rows(self) -> list[Row]:
+        groups: dict[str, list[Item]] = {}
+        for item in self.shown_items():
+            groups.setdefault(self._heading(item), []).append(item)
+        last = list(SCOPES.values()) if self.group_by == "scope" else [NO_SOURCE]
+        rows = []
+        for name in sorted(groups, key=lambda n: last.index(n) if n and n in last else -1):
+            if name:
+                rows.append(Row(f"group:{name}", name, members=groups[name]))
+                if name in self._folded:
+                    continue
+            for item in groups[name]:
+                rows.append(Row(item.id, item.name, item))
+                if item.id in self._opened:
+                    rows += [Row(c.id, c.name, c, item) for c in item.children]
+        return rows
+
+    # drawing
+
+    def card(self, row: Row) -> Card:
+        p, sign, gap = self.palette, self.sign(self.mark(row)), self.gap()
+        item = row.item
+        if item is None:
+            fold = "▸" if row.name in self._folded else "▾"
+            size = sum(i.size or 0 for i in row.members)
+            left = Text.assemble(
+                sign, (f"{fold} {clean(row.name)}", f"bold {p.cool}"), (f"  {len(row.members)}", p.dim)
+            )
+            return Card([(left, Text(size_text(size) if size else "", p.dim)), *gap])
+        if row.parent:
+            left = Text.assemble("  ", sign, (clean(row.name), p.dim if item.lock else p.fg))
+            return Card([(left, Text("shared" if item.lock else item.state, p.dim)), *gap])
+        number, stress = headline(item)
+        more = f"  in {clean(item.project.name)}" if item.project and item.kind in HAS_USE else ""
+        more += f"  {len(item.children)} installs" if len(item.children) > 1 else ""
+        name = Text.assemble(sign, (clean(item.name), p.dim if item.lock else f"bold {p.fg}"), (more, p.dim))
+        last = span(item.use.last if item.use else None, self.app.now())
+        used = last or ("no use seen" if can_be_used(item) else "")
+        tokens = number.endswith("tokens")
+        style = p.accent if tokens else p.fg if stress else p.dim
+        what = (
+            item.what if item.what and item.what != item.name else (self.app.env.short(item.path) if item.path else "")
+        )
+        state = Text(item.state if item.state != "on" else "", p.dim)
+        if inside := self.inside.get(item.id):
+            state = Text(f"{len(inside)} picked inside", p.accent)
+        elif only_copy(item) and not item.lock:
+            state = Text("may be the only copy", p.risk)
+        return Card(
+            [
+                (name, Text.assemble((used, p.dim), "  ", (f"{number:>12}", style))),
+                (Text(f"  {clean(what)}", p.dim), state),
+                *gap,
+            ]
+        )
+
+    def nothing(self) -> str:
+        if self.inv is None:
+            return f"{self._busy}..."
+        if self.search:
+            return f'Nothing found for "{self.search}".'
+        if self.only_kept:
+            return "You haven't marked anything to keep yet. Press k on an item to do that."
+        return "Nothing here. All tidy." if self.shelf == SUGGESTED else "Nothing here."
+
+    def show_around(self) -> None:
+        self._show_header()
+        self._show_side()
+        self._show_say()
+        self.show_bars()
+        self.show_details()
+
+    def _show_header(self) -> None:
+        p, items = self.palette, self.inv.items if self.inv else []
+        right = Text()
+        if self._busy:
+            right.append(f"{self._busy}... ", p.dim)
+        elif self.app.size.width >= 84:
+            size = sum(i.size or 0 for i in items if not _inside_project(i))
+            cost = sum(i.cost or 0 for i in items if i.scope in EVERYWHERE and i.state != "off")
+            right = Text.assemble(
+                (size_text(size), f"bold {p.fg}"), (" on disk   ", p.dim), (f"{cost:,}", f"bold {p.fg}")
+            )
+            right.append(" tokens in every session ", p.dim)
+        crumb = SHELVES[self.shelf][0] if self.app.size.width < 84 else ""
+        self.query_one(HeaderBar).title(p, crumb, right)
+
+    def _show_side(self) -> None:
+        p, side = self.palette, Text()
+        for number, (name, _) in enumerate(SHELVES):
+            here = number == self.shelf and not self.search and not self.only_kept
+            style = f"bold {p.accent}" if here else p.fg
+            count = Text(f"{len(self._on_shelf(number))} " if self.inv else "", style if here else p.dim)
+            side.append("\n" if number in (1, EVERYTHING) else "")
+            side.append_text(spread(22, Text(f"{'▌' if here else ' '} {name}", style), count))
+            side.append("\n")
+        self.query_one("#side", Static).update(side)
+
+    def _show_say(self) -> None:
+        p, items = self.palette, self.shown_items()
+        left = [i for i in items if i.suggested]
+        size, tokens = sum(i.size or 0 for i in left), tokens_text(left)
+        more = [SCOPES[self.scope_filter]] if self.scope_filter and not self.search else []
+        more += [f"by {self.sort_by}"] if self.sort_by != SORTS[0] else []
+        if self.inv is None:
+            first, second = "", []
+        elif self.search:
+            first, second = f"{len(items)} found", [f'for "{self.search}"']
+        elif self.only_kept:
+            first, second = "Kept by you", ["never suggested, and never picked"]
+        elif self.shelf == SUGGESTED:
+            first = (
+                f"{plural(len(left), 'thing')} {'looks' if len(left) == 1 else 'look'} like leftovers" if left else ""
+            )
+            second = [f"{size_text(size)} on disk"] if size else []
+            second += [tokens] if tokens else []
+        else:
+            first = SHELVES[self.shelf][0]
+            second = [f"{len(left)} suggested" if left else "nothing suggested"] if items else []
+        say = Text.assemble((first, f"bold {p.fg}"), (f"\n{', '.join(second + more)}", p.dim))
+        if self.inv and self.inv.errors:
+            others = len(self.inv.errors) - 1
+            say.append(f"\n! {clean(self.inv.errors[0])}" + (f", and {others} more" if others else ""), p.risk)
+        self.query_one("#say", Static).update(say)
+
+    def show_bars(self) -> None:
+        p, whole = self.palette, []
+        inside = [part for parts in self.inside.values() for part in parts]
+        count, size = len(inside), sum(i.size or 0 for i in inside)
+        for item in self.inv.items if self.inv else ():
+            ids = [u.id for u in units(item)]
+            picked = sum(i in self.selected for i in ids)
+            count += bool(picked)
+            if picked == len(ids):  # while one install is left, a plugin's files stay
+                size += item.size or 0
+                whole.append(item)
+        text = Text.assemble((f"{count} picked", "bold"), f"     {size_text(size)} to free" if size else "")
+        text.append(f"     {tokens}" if (tokens := tokens_text(whole, "fewer ")) else "")
+        self.query_one(PickedBar).add_up(p, text if count else None)
+        keys = [("↑↓", "move"), ("←→", "shelf"), ("space", "pick"), ("k", "keep"), ("/", "search")]
+        keys += [("i", "details")] if not self.is_wide() else []
+        keys += [("c", "scope"), ("g", "group"), ("s", "sort"), (",", "settings"), ("?", "all keys")]
+        self.query_one(KeyBar).show(p, keys)
+
+    def details(self) -> RenderableType:
+        row = self.current
+        if row is None or self.inv is None:
+            return Text()
+        if row.item is None:
+            return about_group(row.name, row.members, self.palette)
+        return about_item(row.item, self.app.env, self.palette, self.app.now(), self.inv.settings["trash_days"])
+
+    def action_shelf(self, shelf: int) -> None:
+        self.shelf, self.scope_filter, self.only_kept = shelf, None, False
+        self.close_search()
+        self.rebuild(to_top=True)
+
+    def action_next_shelf(self, step: int) -> None:
+        self.action_shelf((self.shelf + step) % len(SHELVES))
+
+    def action_scope(self) -> None:
+        here = {i.scope for i in self._on_shelf(self.shelf)} - {Scope.NONE}
+        choices = [None, *(s for s in SCOPES if s in here)]
+        at = choices.index(self.scope_filter) if self.scope_filter in choices else 0
+        self.scope_filter = choices[(at + 1) % len(choices)]
+        self.rebuild(to_top=True)
+
+    def action_group(self) -> None:
+        self.group_by = GROUPS[(GROUPS.index(self.group_by) + 1) % len(GROUPS)]
+        self.rebuild()
+
+    def action_sort(self) -> None:
+        self.sort_by = SORTS[(SORTS.index(self.sort_by) + 1) % len(SORTS)]
+        self.rebuild(to_top=True)
+
+    def action_open(self) -> None:
+        row = self.current
+        if row is None:
+            return
+        if row.item is None:
+            self._folded ^= {row.name}
+            self.rebuild()
+        elif len(row.item.children) > 1 or row.item.extra.get("missing_folders"):
+            self._opened ^= {row.id}
+            self.rebuild()
+        elif row.item.kind is Kind.PROJECT and self.inv:
+            self._open_project(row.item, self.inv)
+        elif not self.is_wide():
+            self.action_details()
+
+    def _open_project(self, project: Item, inv: Inventory) -> None:
+        picked = {i.id for i in self.inside.get(project.id, ())} | ({project.id} & self.selected)
+        screen = ProjectScreen(project, inv, picked)
+
+        def closed(chosen: set[str] | None) -> None:
+            self.selected = self.selected - {project.id} | ({project.id} & (chosen or set()))
+            self.inside[project.id] = [i for i in screen.picked_items() if i is not project]
+            self.marks_changed([project])
+
+        self.app.push_screen(screen, closed)
+
+    def pick(self, ids: set[str], off: bool) -> None:
+        super().pick(ids, off)
+        for project in ids & self.inside.keys():  # the whole project goes, or nothing in it
+            self.inside[project] = []
+
+    def mark(self, row: Row) -> str:
+        found = super().mark(row)
+        return PARTLY if row.item and self.inside.get(row.item.id) and found in (NOT_PICKED, LOCKED) else found
+
+    # keep marks, notes and settings
+
+    def marks_changed(self, items: Iterable[Item]) -> None:
+        """After a mark changed: what is suggested and what is picked can change with it."""
+        for item in items:
+            for one in (item, *item.children):
+                apply_marks(self.app.store, one)
+            if self.inv:
+                judge(self.inv, item)
+        if self.inv:
+            self.selected &= {u.id for i in self.inv.items for u in pickable(i)}
+        self.rebuild()
+
+    def action_keep(self) -> None:
+        row = self.current
+        if row is None:
+            return
+        chosen = [row.item] if row.item else list(row.members)
+        on = not all(i.kept for i in chosen)
+        for item in chosen:
+            self.app.store.keep(item.id, on, item.extra.get("identity"))
+        self.marks_changed([row.parent] if row.parent else chosen)
+        if on:
+            self.notify("It won't be suggested again. Press K to see what you keep.", title="Kept")
+        else:
+            self.notify("It can be suggested and picked again.", title="No longer kept")
+
+    def action_only_kept(self) -> None:
+        self.close_search()
+        self.only_kept = not self.only_kept
+        self.rebuild(to_top=True)
+
+    def action_note(self) -> None:
+        row = self.current
+        item = row.item if row else None
+        if row is None or item is None:
+            if row:
+                self.notify("Go to one item to write a note about it.", title="This is a group")
+            return
+
+        def save(note: str | None) -> None:
+            if note is not None:
+                self.app.store.note(item.id, note, item.extra.get("identity"))
+                self.marks_changed([row.parent or item])
+
+        self.app.push_screen(NoteDialog(self.palette, clean(item.name, 40), item.note), save)
+
+    def action_settings(self) -> None:
+        def closed(changed: bool | None) -> None:
+            self.rebuild()
+            if changed:
+                self.action_again()
+
+        self.app.push_screen(
+            SettingsDialog(self.app.store, self.app.env.home, lambda: self.palette, self.app.recolour), closed
+        )
+
+    def action_again(self) -> None:
+        self._busy = "Looking again"
+        self._show_header()
+        self.app.look_again()
+
+    def action_back(self) -> None:
+        if self.only_kept and not self.searching:
+            self.action_only_kept()
+        else:
+            super().action_back()

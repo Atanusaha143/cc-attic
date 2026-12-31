@@ -3,7 +3,7 @@ import json
 import pytest
 
 from cc_attic.cli import main
-from cc_attic.words import ago, day, size_text
+from cc_attic.words import ago, day, size_text, span
 from tests.fakehome import DAY, NOW, SECRET, snapshot
 
 
@@ -95,3 +95,12 @@ def test_every_line_says_what_it_belongs_to(home, run):
     assert "shared through the repository" not in out  # it isn't in git
     assert any("nightly" in line and "changed" in line for line in out.splitlines())
     assert next(line for line in out.splitlines() if " linked " in line).split()[:2] == ["linked", "link"]
+
+
+@pytest.mark.parametrize(
+    "days, text",
+    [(0, "today"), (1, "yesterday"), (13, "13 days"), (14, "2 weeks"), (62, "8 weeks"), (63, "2 months"),
+     (300, "10 months"), (800, "2 years")],
+)  # fmt: skip
+def test_span(days, text):
+    assert span(NOW - days * DAY, NOW) == text and span(None, NOW) == ""

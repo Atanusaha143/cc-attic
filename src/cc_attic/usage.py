@@ -6,16 +6,19 @@ import json
 import os
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from cc_attic.env import Env
-from cc_attic.files import Unreadable, clean, read_dict, read_jsonl
+from cc_attic.files import Unreadable, clean, read_dict, read_jsonl, walk
 from cc_attic.model import Use
+from cc_attic.store import write_private
 
 _CWD = re.compile(rb'"cwd":"((?:[^"\\]|\\.)*)"')
+_FORMAT = 1  # change it when a cached chat holds something else
 _CALLS = (b'"mcp__', b'"Skill"', b'"Agent"', b'"Task"')
 
 
@@ -61,10 +64,21 @@ def modified(path: Path) -> datetime | None:
         return None
 
 
+def newest_file(entries: Iterable[os.DirEntry[str]]) -> datetime | None:
+    """When the last of these files changed. Browsing a folder in Finder doesn't count."""
+    newest = 0.0
+    for entry in entries:
+        if entry.name != ".DS_Store" and not entry.is_dir(follow_symlinks=False):
+            try:
+                newest = max(newest, entry.stat(follow_symlinks=False).st_mtime)
+            except OSError:
+                continue
+    return datetime.fromtimestamp(newest, UTC) if newest else None
+
+
 def newest_change(folder: Path) -> datetime | None:
-    """When anything in a folder last changed. Browsing it in Finder doesn't count."""
-    times = [modified(Path(base) / name) for base, _, files in os.walk(folder) for name in files if name != ".DS_Store"]
-    return max((t for t in times if t), default=modified(folder))
+    """When anything in a folder last changed."""
+    return newest_file(walk(folder)) or modified(folder)
 
 
 def _last_time(path: Path) -> datetime | None:
@@ -92,35 +106,38 @@ def _prompt(row: dict[str, Any]) -> str:
     return clean(content) if isinstance(content, str) and not content.lstrip().startswith("<") else ""
 
 
-class _Calls:
-    """Calls by kind and name, each counted once even when a forked chat repeats it."""
-
-    def __init__(self) -> None:
-        self.found: dict[tuple[str, str], dict[str, datetime | None]] = defaultdict(dict)
-
-    def add(self, block: dict[str, Any], when: datetime | None) -> None:
-        name, given = block.get("name"), block.get("input")
-        if not isinstance(name, str) or not isinstance(given, dict):
-            return
-        if name.startswith("mcp__"):
-            key = ("server", name.split("__")[1])
-        elif name == "Skill":
-            key = ("skill", str(given.get("skill", "")).lstrip("/"))
-        elif name in ("Agent", "Task"):
-            key = ("agent", str(given.get("subagent_type") or "general-purpose"))
-        else:
-            return
-        self.found[key].setdefault(str(block.get("id")), when)
-
-    def uses(self, kind: str) -> dict[str, Use]:
-        return {
-            name: Use(len(calls), max((t for t in calls.values() if t), default=None))
-            for (k, name), calls in self.found.items()
-            if k == kind
-        }
+Call = tuple[str, str, str, float | None]  # kind, name, id, time
 
 
-def _read(path: Path, session: Session, calls: _Calls) -> None:
+def _call(block: dict[str, Any], when: datetime | None) -> Call | None:
+    name, given = block.get("name"), block.get("input")
+    if not isinstance(name, str) or not isinstance(given, dict):
+        return None
+    if name.startswith("mcp__"):
+        kind, name = "server", name.split("__")[1]
+    elif name == "Skill":
+        kind, name = "skill", str(given.get("skill", "")).lstrip("/")
+    elif name in ("Agent", "Task"):
+        kind, name = "agent", str(given.get("subagent_type") or "general-purpose")
+    else:
+        return None
+    return kind, name, str(block.get("id")), when.timestamp() if when else None
+
+
+def _uses(calls: Iterable[Call]) -> dict[str, dict[str, Use]]:
+    """Uses by kind and name. Each call counts once, even when a forked chat repeats it."""
+    found: dict[tuple[str, str], dict[str, float | None]] = defaultdict(dict)
+    for kind, name, call_id, when in calls:
+        found[kind, name].setdefault(call_id, when)
+    out: dict[str, dict[str, Use]] = defaultdict(dict)
+    for (kind, name), times in found.items():
+        last = max((t for t in times.values() if t is not None), default=None)
+        out[kind][name] = Use(len(times), datetime.fromtimestamp(last, UTC) if last is not None else None)
+    return out
+
+
+def _read(path: Path) -> tuple[Session, list[Call]]:
+    session, calls = Session(path.stem, path), []
     seen: set[bytes] = set()
 
     def want(line: bytes) -> bool:
@@ -149,40 +166,95 @@ def _read(path: Path, session: Session, calls: _Calls) -> None:
         if row.get("type") == "assistant" and isinstance(message, dict) and isinstance(message.get("content"), list):
             for block in message["content"]:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
-                    calls.add(block, when)
+                    if call := _call(block, when):
+                        calls.append(call)
+    session.last = _last_time(path) or modified(path)
+    return session, calls
+
+
+# Reading every chat takes seconds, and old ones don't change. So what was found in each is kept in the app's folder.
+
+
+def _pack(session: Session, calls: list[Call]) -> dict[str, Any]:
+    return {
+        "id": session.id,
+        "cwd": str(session.cwd) if session.cwd else None,
+        "cwds": sorted(map(str, session.cwds)),
+        "first": session.first.timestamp() if session.first else None,
+        "last": session.last.timestamp() if session.last else None,
+        "prompt": session.prompt,
+        "created": sorted(map(str, session.created)),
+        "calls": calls,
+    }
+
+
+def _unpack(path: Path, row: dict[str, Any]) -> tuple[Session, list[Call]]:
+    first, last = (datetime.fromtimestamp(row[k], UTC) if row[k] is not None else None for k in ("first", "last"))
+    cwd = Path(row["cwd"]) if row["cwd"] else None
+    cwds, created = ({Path(p) for p in row[k]} for k in ("cwds", "created"))
+    return Session(row["id"], path, cwd, cwds, first, last, row["prompt"], created), [tuple(c) for c in row["calls"]]
+
+
+class _Cache:
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        try:
+            saved = read_dict(path)
+        except Unreadable:
+            saved = {}
+        chats = saved.get("chats") if saved.get("format") == _FORMAT else None
+        self._known: dict[str, Any] = chats if isinstance(chats, dict) else {}
+        self._now: dict[str, Any] = {}
+        self._changed = False
+
+    def read(self, path: Path) -> tuple[Session, list[Call]]:
+        st = path.stat()
+        stamp = [st.st_size, st.st_mtime_ns]
+        row = self._known.get(str(path))
+        try:
+            if row["stamp"] == stamp:
+                found = _unpack(path, row)
+                self._now[str(path)] = row
+                return found
+        except (TypeError, KeyError, ValueError, OverflowError):
+            pass  # not there, or not understood
+        found = _read(path)
+        self._now[str(path)] = {"stamp": stamp, **_pack(*found)}
+        self._changed = True
+        return found
+
+    def save(self) -> None:
+        if self._changed or self._now.keys() != self._known.keys():
+            write_private(self._path, {"format": _FORMAT, "chats": self._now})
 
 
 def scan_usage(env: Env) -> Usage:
-    usage, calls = Usage(), _Calls()
+    usage, cache = Usage(), _Cache(env.attic_dir / "chats.json")
     projects = env.claude_dir / "projects"
     sessions: dict[Path, Session] = {}
+    calls: list[Call] = []
     unread = 0
-    for path in sorted(projects.glob("*/*.jsonl")):
-        session = Session(path.stem, path)
+    for path in [*sorted(projects.glob("*/*.jsonl")), *sorted(projects.glob("*/*/subagents/**/*.jsonl"))]:
         try:
-            _read(path, session, calls)
-            session.last = _last_time(path) or modified(path)
+            session, made = cache.read(path)
         except FileNotFoundError:
             continue  # Claude Code removed it just now
         except OSError:
             unread += 1
             continue
-        sessions[path.with_suffix("")] = session
-    for path in sorted(projects.glob("*/*/subagents/**/*.jsonl")):
-        parent = projects.joinpath(*path.relative_to(projects).parts[:2])
-        helper = Session(path.stem, path)
-        try:
-            _read(path, helper, calls)
-        except OSError:
-            unread += 1
-            continue
-        if parent in sessions:
-            sessions[parent].created |= helper.created
+        calls += made
+        inside = path.relative_to(projects).parts
+        if len(inside) == 2:
+            sessions[path.with_suffix("")] = session
+        elif parent := sessions.get(projects.joinpath(*inside[:2])):
+            parent.created |= session.created
+    cache.save()
     if unread:
         usage.errors.append(f"couldn't read {unread} session files")
     usage.sessions = list(sessions.values())
     usage.since = min((m for s in usage.sessions if (m := modified(s.path))), default=None)
-    usage.agents, usage.servers, usage.skills = calls.uses("agent"), calls.uses("server"), calls.uses("skill")
+    uses = _uses(calls)
+    usage.agents, usage.servers, usage.skills = uses["agent"], uses["server"], uses["skill"]
     try:
         recorded = read_dict(env.claude_json).get("skillUsage")
     except Unreadable:

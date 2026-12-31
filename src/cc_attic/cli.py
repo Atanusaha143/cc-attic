@@ -20,7 +20,8 @@ from cc_attic.store import Store
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="cc-attic",
-        description="See everything you have built up around Claude Code, and clear out what you no longer need.",
+        description="See everything you have built up around Claude Code, and clear out what you no longer need. "
+        "Without a command it opens the app.",
     )
     p.add_argument("--version", action="store_true", help="show the version and stop")
     p.add_argument("--home", type=Path, metavar="PATH", help="use another home folder, for trying things out")
@@ -94,8 +95,12 @@ def main(argv: list[str] | None = None) -> int:
         return _report(env, args)
     if args.command in ("settings", "set"):
         return _settings(env, args.name, args.value)
-    parser().print_help()
-    return 0
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("The app needs a terminal. To print the list instead, use: cc-attic report", file=sys.stderr)
+        return 2
+    from cc_attic.tui.app import start  # the report shouldn't wait for this to load
+
+    return start(env)
 
 
 def run() -> None:

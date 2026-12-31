@@ -1,7 +1,7 @@
 import os
 
 from cc_attic.model import Kind
-from cc_attic.scan.parts import chat_paths, output_folders, project_parts
+from cc_attic.scan.parts import chat_paths, project_parts
 from cc_attic.scan.projects import encode, scan_projects
 from cc_attic.store import DEFAULTS, Store
 from cc_attic.usage import scan_usage
@@ -113,11 +113,3 @@ def test_kept_items_are_marked(home):
     home.session(p)
     Store(home.env).keep(f"doc:{p / 'specs/x.md'}", True)
     assert parts(home, p)["specs"].items[0].kept
-
-
-def test_output_folders_know_when_they_last_changed(home):
-    p = home.repo("w/a")
-    set_mtime(home.write_file("w/a/packages/x/graphify-out/deep/f"), NOW - 100 * DAY)
-    set_mtime(home.write_file("w/a/.gstack/g"), NOW - 5 * DAY)
-    got = {path.name: changed for path, changed in output_folders(p)}
-    assert got == {"graphify-out": NOW - 100 * DAY, ".gstack": NOW - 5 * DAY}

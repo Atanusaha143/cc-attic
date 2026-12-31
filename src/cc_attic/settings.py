@@ -50,7 +50,9 @@ SETTINGS = (
     Setting("min_age_days", 30, "never suggest a skill, agent or command newer than this many days"),
     Setting("extra_places", [], "more folders to look for projects in, besides two levels below your home folder"),
     Setting("trash_days", 30, "delete things from the Trash after this many days. 0 means never", 0),
-    Setting("colours", "auto", "colours of the app", choices=("auto", "lamp", "paper", "slate")),
+    Setting(
+        "colours", "auto", "colours of the app: auto, lamp, paper or slate", choices=("auto", "lamp", "paper", "slate")
+    ),
 )
 DEFAULTS: dict[str, Any] = {s.key: s.default for s in SETTINGS}
 

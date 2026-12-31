@@ -19,6 +19,7 @@ def names(items):
 
 
 def only(items):
+    items = list(items)
     assert len(items) == 1, items
     return items[0]
 
@@ -191,3 +192,12 @@ def test_unreadable_folder_does_not_stop_the_scan(home):
         assert names(scan(home)) == {"ok"}
     finally:
         os.chmod(closed, 0o700)
+
+
+def test_tool_output_is_found_while_looking_for_the_newest_file(home):
+    p, inner = home.repo("w/a"), home.repo("w/a/inner")
+    home.session(p)
+    set_mtime(home.write_file(p / "sub/graphify-out/deep/x"), NOW - 100 * DAY)
+    home.write_file(inner / "graphify-out/y")
+    home.write_file(p / "node_modules/graphify-out/z")
+    assert only(i for i in scan(home) if i.path == p).extra["output"] == [(p / "sub/graphify-out", NOW - 100 * DAY)]

@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Container
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from cc_attic.env import Env
-from cc_attic.files import Unreadable, read_dict
+from cc_attic.files import Unreadable, is_missing, read_dict
 from cc_attic.settings import DEFAULTS, SETTINGS
 
 
@@ -59,11 +60,15 @@ class Store:
 
     # marks and notes
 
+    def _moved(self, identity: str | None) -> list[dict[str, Any]]:
+        """Marks of projects that aren't where they were. A second clone has the same identity, but its own marks."""
+        same = [(k, m) for k, m in list(self._marks.items()) if identity and m.get("identity") == identity]
+        return [m for key, m in same if is_missing(Path(key.partition(":")[2])) is True]
+
     def _change(self, item_id: str, identity: str | None, **change: Any) -> None:
         self._marks.setdefault(item_id, {})["identity"] = identity
-        for key, mark in self._marks.items():
-            if key == item_id or (identity and mark.get("identity") == identity):
-                mark.update(change)
+        for mark in (self._marks[item_id], *self._moved(identity)):
+            mark.update(change)
         write_private(self._dir / "marks.json", self._marks)
 
     def keep(self, item_id: str, on: bool, identity: str | None = None) -> None:
@@ -75,9 +80,17 @@ class Store:
     def mark_for(self, item_id: str, identity: str | None = None) -> tuple[bool, str]:
         """Whether it's kept, and its note. `identity` finds a project that has moved."""
         mark = self._marks.get(item_id)
-        if mark is None and identity:
-            mark = next((m for m in self._marks.values() if m.get("identity") == identity), None)
+        if mark is None:
+            mark = next(iter(self._moved(identity)), None)
         return (bool(mark.get("kept")), str(mark.get("note") or "")) if mark else (False, "")
+
+    def kept_inside(self, project: Path, chats: Container[str] = ()) -> list[str]:
+        """The names of kept files, skills and chats of a project. They stop it from going as a whole."""
+        kept = [key for key, mark in list(self._marks.items()) if mark.get("kept")]
+        inside = [k for k in kept if f"{project}/" in k or f":{project}:" in k]
+        return [Path(k.rpartition(":")[2]).name for k in inside] + [
+            "a chat" for k in kept if k.removeprefix("chat:") in chats
+        ]
 
     # what was seen. Kept in memory until save_seen()
 

@@ -25,3 +25,15 @@ def ago(when: datetime | None, now: datetime) -> str:
         return ""
     days = int((now - when).total_seconds() // 86400)
     return "today" if days < 1 else "yesterday" if days == 1 else f"{days} days ago"
+
+
+def span(when: datetime | None, now: datetime) -> str:
+    """How long ago, as short as possible."""
+    if when is None:
+        return ""
+    days = int((now - when).total_seconds() // 86400)
+    if days < 2:
+        return "today" if days < 1 else "yesterday"
+    if days < 14:
+        return f"{days} days"
+    return f"{days // 7} weeks" if days < 63 else f"{days // 30} months" if days < 730 else f"{days // 365} years"

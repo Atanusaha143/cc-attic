@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
-from cc_attic.model import Item, Kind
+from cc_attic.model import Item, Kind, Scope
 from cc_attic.scan.projects import Missing
 
 Verdict = tuple[bool, str]
@@ -68,8 +68,9 @@ def _plugin(item: Item, records: int | None, settings: Mapping[str, Any], now: d
         return False, f"no use in the last {_plural(records or 0, 'day')} of records" if not uses else ""
     if age is None or age < settings["plugin_days"]:
         return False, ""
+    where = "each" if item.scope in (Scope.LOCAL, Scope.PROJECT) else "every"
     reason = f"{_plural(uses, 'use') if uses else 'no use'} in {window} days"
-    reason += f", {cost:,} tokens in every session" if cost else ""
+    reason += f", {cost:,} tokens in {where} session" if cost else ""
     return True, reason + (". Its hook also runs by itself" if item.extra.get("has_hooks") else "")
 
 

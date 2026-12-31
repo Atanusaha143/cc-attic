@@ -381,6 +381,11 @@ class FakeHome:
         with (self.claude / "history.jsonl").open("a") as f:
             f.write(json.dumps(row) + "\n")
 
+    def age(self, folder: Path, days: int) -> None:
+        """Makes every file in a folder this old."""
+        for path in [p for p in folder.rglob("*") if p.is_file()]:
+            set_mtime(path, NOW - days * DAY)
+
     # one of everything
 
     def fill(self) -> FakeHome:
