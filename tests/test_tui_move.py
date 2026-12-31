@@ -324,6 +324,20 @@ async def test_plugin_goes_and_comes_back(home):
         assert "p" in listed(pilot)
 
 
+async def test_a_skill_that_is_off_says_so_and_where_to_change_it(home):
+    home.skill("quiet", description="d" * 400)
+    home.settings(skillOverrides={"quiet": "off"})
+    async with opened(home) as pilot:
+        await pilot.press("7")
+        await go_to(pilot, "quiet")
+        await ready(pilot)
+        shown = " ".join(on_screen(pilot).split())
+        assert "quiet skill off" in shown and "Turned off" in shown and "Tokens" not in shown
+        await pilot.press("o")
+        await ready(pilot)
+        assert "Type /skills in Claude Code" in said(pilot) and not isinstance(pilot.app.screen, AskDialog)
+
+
 async def test_turning_a_plugin_off_asks_first(home):
     home.plugin("p@m", [("user", None)])
     async with opened(home) as pilot:

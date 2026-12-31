@@ -15,11 +15,11 @@ from typing import Any
 
 from cc_attic.claude_cli import NOT_FOUND, ClaudeCli
 from cc_attic.env import Env
-from cc_attic.files import Unreadable, clean, is_missing, read_dict
+from cc_attic.files import Unreadable, clean, dict_or_empty, is_missing, read_dict
 from cc_attic.gitinfo import is_ignored, repo_root
 from cc_attic.model import Item, Kind, Scope
 from cc_attic.outcome import Outcome
-from cc_attic.scan.plugins import dict_or_empty, installed, is_on
+from cc_attic.scan.plugins import installed, is_on
 from cc_attic.store import Store, write_private
 from cc_attic.trash import UNFINISHED, Entry, Refused, Trash, Unsure
 

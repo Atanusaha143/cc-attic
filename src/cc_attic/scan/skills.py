@@ -7,7 +7,7 @@ import math
 import os
 import re
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -15,7 +15,7 @@ from typing import Any
 import yaml
 
 from cc_attic.env import Env
-from cc_attic.files import Unreadable, clean, parse_time, read_dict, read_text, walk
+from cc_attic.files import Unreadable, clean, dict_or_empty, parse_time, read_dict, read_text, walk
 from cc_attic.gitinfo import Owned, is_worktree, repo
 from cc_attic.model import Item, Kind, Scope
 from cc_attic.usage import Usage, modified
@@ -207,7 +207,32 @@ def _folder(base: Path, scope: Scope, project: Path | None, usage: Usage, lock: 
     ]
 
 
-def project_skills(project: Path, usage: Usage) -> list[Item]:
+def _apply_settings(env: Env, items: Iterable[Item]) -> None:
+    """Skills can be turned off, or hidden from Claude, in the settings. The nearest settings win."""
+    files = [env.managed_dir / "managed-settings.json", env.claude_dir / "settings.json"]
+    known: dict[Path | None, dict[str, Any]] = {}
+    for item in items:
+        if item.kind is not Kind.SKILL:
+            continue
+        if item.project not in known:
+            own = (
+                [item.project / ".claude" / n for n in ("settings.local.json", "settings.json")] if item.project else []
+            )
+            known[item.project] = found = {}
+            for file in (files[0], *own, files[1]):
+                states = dict_or_empty(file).get("skillOverrides")
+                for name, state in states.items() if isinstance(states, dict) else ():
+                    if state in ("on", "name-only", "user-invocable-only", "off"):
+                        found.setdefault(name, state)
+        state = known[item.project].get(item.path.name, "on")
+        if state in ("off", "user-invocable-only"):
+            item.cost, item.cost_note = 0, ""
+        elif state == "name-only" and item.cost:
+            item.cost = text_cost(item.name, "")
+        item.state = "off" if state == "off" else ""
+
+
+def project_skills(env: Env, project: Path, usage: Usage) -> list[Item]:
     """What a project brings itself. Anything that belongs to its repository, or lives elsewhere, is locked."""
     found = _folder(project / ".claude", Scope.PROJECT, project, usage, {})
     owned = Owned(project) if found else None
@@ -215,6 +240,7 @@ def project_skills(project: Path, usage: Usage) -> list[Item]:
     for item in found:
         elsewhere = not Path(os.path.realpath(item.path.parent)).is_relative_to(real)
         item.lock = "its folder is a link to somewhere else" if elsewhere else owned.lock(item.path)
+    _apply_settings(env, found)
     return found
 
 
@@ -274,7 +300,8 @@ def scan_skills(env: Env, usage: Usage, projects: Sequence[Path]) -> list[Item]:
         item = _item(Kind.SKILL, Scope.CLAUDE_AI, file.parent.name, file.parent, read_text(file), None, usage)
         item.lock = SYNCED
         synced.append(item)
-    own = [item for project in projects if not is_worktree(project) for item in project_skills(project, usage)]
+    own = [item for project in projects if not is_worktree(project) for item in project_skills(env, project, usage)]
+    _apply_settings(env, [*managed, *user, *synced])
     items = [*managed, *user, *own, *synced]
     _winners(items)
     return items

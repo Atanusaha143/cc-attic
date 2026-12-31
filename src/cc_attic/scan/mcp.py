@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from cc_attic.env import Env
-from cc_attic.files import clean, is_missing, read_dict
+from cc_attic.files import clean, dict_or_empty, is_missing, read_dict
 from cc_attic.gitinfo import is_worktree
 from cc_attic.model import Item, Kind, Scope
-from cc_attic.scan.plugins import SHARED, UNREACHABLE, dict_or_empty
+from cc_attic.scan.plugins import SHARED, UNREACHABLE
 from cc_attic.scan.skills import MANAGED, SYNCED
 from cc_attic.usage import Usage, server_key
 
@@ -98,14 +98,25 @@ def _label(items: list[Item], plugins: Sequence[Item]) -> None:
         if item.extra["fingerprint"]:
             same[item.extra["fingerprint"]].append(item)
     connectors = {_plain(i.name): i for i in items if i.scope is Scope.CLAUDE_AI}
-    in_plugin = {_plain(s): p.name for p in plugins for s in p.extra.get("servers", ())}
+    in_plugin: dict[str, list[Item]] = defaultdict(list)
+    for plugin in plugins:
+        for name in {_plain(s) for s in plugin.extra.get("servers", ())}:
+            in_plugin[name].append(plugin)
+    for name, found in in_plugin.items():
+        servers = [i for i in items if _plain(i.name) == name]
+        for item in servers:
+            item.labels += [f"also in the {p} plugin" for p in sorted({p.name for p in found})]
+        kind = {Scope.CLAUDE_AI: "claude.ai connector"}
+        same_tools = [f"the {kind.get(i.scope, 'server')} {i.name}" for i in servers]
+        for plugin in found:
+            others = [f"the {p.name} plugin" for p in found if p.name != plugin.name]
+            said = (f"same tools as {other}" for other in dict.fromkeys(same_tools + others))
+            plugin.labels += [label for label in said if label not in plugin.labels]
     for item in own:
         others = sorted({i.name for i in same.get(item.extra["fingerprint"], ()) if i.name != item.name})
         item.labels += [f"same server as {other}" for other in others]
         if len(names[item.name]) > 1:
             item.labels.append(f"uses are counted together with the other {item.name}")
-        if plugin := in_plugin.get(_plain(item.name)):
-            item.labels.append(f"also in the {plugin} plugin")
         if connector := connectors.get(_plain(item.name)):
             item.labels.append("also a claude.ai connector")
             connector.labels.append(f"also set up as {item.name}")

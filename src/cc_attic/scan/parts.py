@@ -106,8 +106,8 @@ def _output(path: Path, lock: str | None) -> Item:
     )
 
 
-def _setup(project: Path, usage: Usage, owned: Owned) -> list[Item]:
-    items = project_skills(project, usage)
+def _setup(env: Env, project: Path, usage: Usage, owned: Owned) -> list[Item]:
+    items = project_skills(env, project, usage)
     for item in items:
         item.size = disk_size(item.path)
 
@@ -169,7 +169,7 @@ def project_parts(env: Env, usage: Usage, project: Item, marks: Store) -> list[G
     groups = [
         Group("chats", "Chats", [_chat(env, s, live) for s in project.extra["sessions"]]),
         *_files(usage, root, owned),
-        Group("setup", "Claude setup", _setup(root, usage, owned)),
+        Group("setup", "Claude setup", _setup(env, root, usage, owned)),
         Group("memory", "Memory", _memory(data_folders(env, usage, root)), PROTECTED),
     ]
     return _marked(groups, root, marks)

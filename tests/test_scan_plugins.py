@@ -1,4 +1,8 @@
+import json
+import shutil
 from dataclasses import replace
+
+import pytest
 
 from cc_attic.claude_cli import ClaudeCli
 from cc_attic.model import Kind, Scope
@@ -120,3 +124,46 @@ def test_two_plugins_with_one_name_say_that_they_share_a_count(home):
     home.plugin("p@m", [("user", None)])
     home.plugin_list_extra([{"id": "p@synced", "scope": "synced"}])
     assert all("uses are counted together with the other p" in i.labels for i in scan(home))
+
+
+@pytest.mark.parametrize(
+    "parts, leaves",
+    [
+        ({"skills": ["s"]}, "counter"),
+        ({"skills": ["s"], "hooks": True}, "counter"),
+        ({"skills": ["s"], "agents": ["a"]}, "chats"),
+        ({"skills": ["s"], "mcp": ["m"]}, "chats"),
+        ({"mcp": ["m"]}, "chats"),
+        ({"hooks": True}, ""),
+        ({}, ""),
+    ],
+)
+def test_where_the_use_of_a_plugin_is_recorded(home, parts, leaves):
+    home.plugin("p@m", [("user", None)], **parts)
+    assert only(scan(home)).extra["leaves"] == leaves
+
+
+def test_commands_are_counted_like_skills(home):
+    folder = home.plugin("p@m", [("user", None)])
+    home.write_file(folder / "commands/go.md", "do it")
+    assert only(scan(home)).extra["leaves"] == "counter"
+
+
+@pytest.mark.parametrize("key, leaves", [("skills", "counter"), ("commands", "counter"), ("agents", "chats")])
+def test_parts_in_an_unusual_place_count_too(home, key, leaves):
+    folder = home.plugin("p@m", [("user", None)])
+    home.write_file(folder / ".claude-plugin/plugin.json", json.dumps({"name": "p", key: ["./elsewhere"]}))
+    assert only(scan(home)).extra["leaves"] == leaves
+
+
+def test_a_plugin_that_cannot_be_looked_into_is_not_called_silent(home):
+    folder = home.plugin("p@m", [("user", None)])
+    shutil.rmtree(folder)
+    assert only(scan(home)).extra["leaves"] == "chats"
+
+
+def test_servers_of_a_synced_plugin_are_known(home):
+    folder = home.at("synced/w")
+    home.write_file(folder / ".mcp.json", json.dumps({"mcpServers": {"browser": {"command": "x"}}}))
+    home.plugin_list_extra([{"id": "w@synced", "scope": "synced", "installPath": str(folder)}])
+    assert only(scan(home)).extra["servers"] == ["browser"]

@@ -171,3 +171,61 @@ def test_ids_are_stable_and_unique(home):
 def test_front_matter(text, expected):
     got = front_matter(text).get("description")
     assert (got.strip() if got else got) == expected
+
+
+# turned off in the settings
+
+
+def off(home, name="x", **where):
+    home.settings(**where, skillOverrides={name: "off"})
+
+
+def states(home, *projects):
+    items = scan_skills(home.env, scan_usage(home.env), projects)
+    return {(i.name, i.scope): (i.state, i.cost) for i in items if i.kind is Kind.SKILL}
+
+
+def test_a_skill_that_is_off_costs_nothing(home):
+    home.skill("x", description="d" * 40)
+    home.skill("y", description="d" * 39)
+    off(home)
+    assert states(home) == {("x", Scope.USER): ("off", 0), ("y", Scope.USER): ("", 10)}
+
+
+@pytest.mark.parametrize("value, state, cost", [("user-invocable-only", "", 0), ("name-only", "", 1), ("on", "", 11)])
+def test_other_states_of_a_skill_only_change_the_cost(home, value, state, cost):
+    home.skill("x", description="d" * 43)
+    home.settings(skillOverrides={"x": value})
+    assert states(home) == {("x", Scope.USER): (state, cost)}
+
+
+def test_the_settings_of_a_project_win_over_the_users(home):
+    app = home.repo("w/app")
+    home.skill("x", description="d", where=app)
+    off(home)
+    assert states(home, app)[("x", Scope.PROJECT)][0] == "off"
+    home.settings(where=app, skillOverrides={"x": "on"})
+    assert states(home, app)[("x", Scope.PROJECT)][0] == ""
+    off(home, where=app, local=True)
+    assert states(home, app)[("x", Scope.PROJECT)][0] == "off"
+
+
+def test_what_a_project_turns_off_stays_on_elsewhere(home):
+    app = home.repo("w/app")
+    home.skill("x")
+    off(home, where=app)
+    assert states(home, app)[("x", Scope.USER)][0] == ""
+
+
+def test_the_organisation_has_the_last_word(home):
+    home.skill("x")
+    off(home)
+    home.write_file(home.env.managed_dir / "managed-settings.json", '{"skillOverrides": {"x": "on"}}')
+    assert states(home)[("x", Scope.USER)][0] == ""
+
+
+@pytest.mark.parametrize("odd", [["x"], "off", {"x": 1}, {"x": None}, {"x": "later"}])
+def test_odd_settings_change_nothing(home, odd):
+    home.skill("x", description="d" * 39)
+    home.settings(skillOverrides=odd)
+    assert states(home) == {("x", Scope.USER): ("", 10)}

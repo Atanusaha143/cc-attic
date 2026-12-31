@@ -5,14 +5,14 @@ from __future__ import annotations
 import re
 import shlex
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from cc_attic.claude_cli import NOT_FOUND, ClaudeCli
 from cc_attic.env import Env
-from cc_attic.files import Unreadable, clean, is_missing, parse_time, read_dict
+from cc_attic.files import Unreadable, clean, dict_or_empty, is_missing, parse_time, read_dict
 from cc_attic.model import Item, Kind, Scope, Use
 from cc_attic.scan.skills import SYNCED
 from cc_attic.usage import Usage, server_key
@@ -20,13 +20,6 @@ from cc_attic.usage import Usage, server_key
 SHARED = "shared through the repository"
 UNREACHABLE = "its project folder can't be reached"
 _WIDEST = (Scope.USER, Scope.LOCAL, Scope.PROJECT, Scope.ENTERPRISE)
-
-
-def dict_or_empty(path: Path) -> dict[str, Any]:
-    try:
-        return read_dict(path)
-    except Unreadable:
-        return {}
 
 
 def installed(env: Env) -> dict[str, list[dict[str, Any]]]:
@@ -63,6 +56,18 @@ def plugin_servers(folder: Path) -> list[str]:
             inner = data.get("mcpServers", data)
             names |= set(inner) if isinstance(inner, dict) else set()
     return sorted(names)
+
+
+def _leaves(folder: Path, servers: Sequence[str]) -> str:
+    """Where its use is recorded: in the "chats", in Claude Code's "counter" for skills and commands, which goes back
+    further, or "" when it leaves nothing, as with a plugin that only has a hook, a theme or a language server."""
+    if not folder.is_dir():
+        return "chats"
+    listed = dict_or_empty(folder / ".claude-plugin/plugin.json")
+    if servers or "agents" in listed or (folder / "agents").is_dir():
+        return "chats"
+    found = any((folder / "skills").glob("*/SKILL.md")) or any((folder / "commands").rglob("*.md"))
+    return "counter" if found or listed.keys() & {"skills", "commands"} else ""
 
 
 def plugin_use(name: str, usage: Usage) -> Use:
@@ -149,6 +154,7 @@ def _plugin(env: Env, plugin_id: str, rows: list[dict[str, Any]], usage: Usage, 
     installs = [_install(env, plugin_id, row, no_cli) for row in rows]
     name, _, market = plugin_id.partition("@")
     folder = next((i.path for i in installs if i.path.is_dir()), installs[0].path)
+    servers = plugin_servers(folder)
     dates: list[datetime] = [i.added for i in installs if i.added]
     item = Item(
         id=f"plugin:{plugin_id}",
@@ -164,7 +170,8 @@ def _plugin(env: Env, plugin_id: str, rows: list[dict[str, Any]], usage: Usage, 
             "plugin_id": plugin_id,
             "version": installs[0].extra["version"],
             "has_hooks": (folder / "hooks/hooks.json").exists(),
-            "servers": plugin_servers(folder),
+            "servers": servers,
+            "leaves": _leaves(folder, servers),
             "installs": len(installs),
         },
     )
@@ -207,18 +214,23 @@ def scan_plugins(env: Env, usage: Usage, cli: ClaudeCli) -> list[Item]:
     for row in cli.plugin_list():
         if row.get("scope") == "synced":
             name = row["id"].partition("@")[0]
+            folder = Path(row["installPath"]) if isinstance(row.get("installPath"), str) else None
             items.append(
                 Item(
                     id=f"plugin:claude.ai:{name}",
                     kind=Kind.PLUGIN,
                     name=clean(name),
                     scope=Scope.CLAUDE_AI,
-                    path=Path(row["installPath"]) if isinstance(row.get("installPath"), str) else None,
+                    path=folder,
                     use=plugin_use(name, usage),
                     what=clean(str(row.get("summary") or "")),
                     lock=SYNCED,
                     state="on" if row.get("enabled", True) else "off",
-                    extra={"plugin_id": row["id"], "version": str(row.get("version") or ""), "servers": []},
+                    extra={
+                        "plugin_id": row["id"],
+                        "version": str(row.get("version") or ""),
+                        "servers": plugin_servers(folder) if folder else [],
+                    },
                 )
             )
     names = Counter(i.name for i in items)

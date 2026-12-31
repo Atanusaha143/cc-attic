@@ -56,23 +56,29 @@ def _plugin(item: Item, records: int | None, settings: Mapping[str, Any], now: d
         return True, "the project folders they were installed in are gone"
     if item.state == "off":
         return False, "off"
-    window = min(records or 0, settings["skill_days"])
+    leaves, hooks = item.extra.get("leaves", "chats"), item.extra.get("has_hooks")
+    window = settings["skill_days"] if leaves == "counter" else min(records or 0, settings["skill_days"])
     last, age = _days(item.use.last if item.use else None, now), _days(item.added, now)
     uses = item.use.count if item.use and last is not None and last < settings["skill_days"] else 0
     cost = item.cost or 0
     costly = cost > settings["plugin_tokens"]
     if uses >= settings["plugin_min_uses"] or (uses and not costly):
         return False, ""
-    if not uses and item.extra.get("has_hooks") and not costly:
-        return False, "can't tell, runs by itself"
-    if (records or 0) < settings["plugin_days"]:
+    if not leaves and not costly:
+        return False, "can't tell, runs by itself" if hooks else "can't tell, it leaves no record of use"
+    if leaves != "counter" and (records or 0) < settings["plugin_days"]:
         return False, f"no use in the last {_plural(records or 0, 'day')} of records" if not uses else ""
     if age is None or age < settings["plugin_days"]:
         return False, ""
     where = "each" if item.scope in (Scope.LOCAL, Scope.PROJECT) else "every"
-    reason = f"{_plural(uses, 'use') if uses else 'no use'} in {window} days"
+    if uses:
+        reason = f"{_plural(uses, 'use')} in {window} days"
+    elif last is not None:
+        reason = f"last used {last} days ago"
+    else:
+        reason = "no use recorded" if leaves == "counter" else f"no use in {window} days"
     reason += f", {cost:,} tokens in {where} session" if cost else ""
-    return True, reason + (". Its hook also runs by itself" if item.extra.get("has_hooks") else "")
+    return True, reason + (". Its hook also runs by itself" if hooks else "")
 
 
 def _mcp(item: Item, records: int | None, settings: Mapping[str, Any], now: datetime) -> Verdict:

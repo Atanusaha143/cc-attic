@@ -24,6 +24,7 @@ from cc_attic.files import (
     TOOL_OUTPUT,
     Unreadable,
     clean,
+    dict_or_empty,
     identity,
     is_missing,
     is_within,
@@ -33,7 +34,6 @@ from cc_attic.files import (
 )
 from cc_attic.gitinfo import Repo, repo, repo_key
 from cc_attic.model import Item, Kind, Use
-from cc_attic.scan.plugins import dict_or_empty
 from cc_attic.shell import programs
 from cc_attic.usage import Session, Usage, newest_change, newest_file
 

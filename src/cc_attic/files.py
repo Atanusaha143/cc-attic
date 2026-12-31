@@ -47,6 +47,13 @@ def read_dict(path: Path) -> dict[str, Any]:
     return data
 
 
+def dict_or_empty(path: Path) -> dict[str, Any]:
+    try:
+        return read_dict(path)
+    except Unreadable:
+        return {}
+
+
 def read_jsonl(path: Path, want: Callable[[bytes], bool]) -> Iterator[dict[str, Any]]:
     """The objects on the lines that `want` accepts. Bad lines are skipped."""
     with path.open("rb") as file:

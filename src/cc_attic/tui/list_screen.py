@@ -262,13 +262,14 @@ class ListScreen(Browser[None]):
         more = f"  {word}" if wide and (word := self._word(item)) else ""
         more += f"  in {clean(item.project.name)}" if item.project and item.kind in HAS_USE else ""
         more += f"  {len(item.children)} installs" if len(item.children) > 1 else ""
+        more += "  off" if item.state == "off" else ""
         name = Text.assemble(sign, (clean(item.name), p.dim if item.lock else p.fg), (more, p.dim))
         last = span(item.use.last if item.use else None, self.app.now())
         used = last or ("no use seen" if can_be_used(item) else "")
         age = age_colour(p, (self.app.now() - item.use.last).days) if item.use and item.use.last else p.dim
         tokens = number.endswith("tokens")
         style = p.accent if tokens else p.fg if stress else p.dim
-        state = Text(item.state if item.state != "on" else "", p.dim)
+        state = Text()
         if inside := self.inside.get(item.id):
             state = Text(f"{len(inside)} picked inside", p.accent)
         elif item.extra.get("only_parts") and (unused := item.extra.get("unused")):
@@ -550,7 +551,9 @@ class ListScreen(Browser[None]):
             self.app.mover.allowed()  # says why
             return
         if item is None or item.kind is not Kind.PLUGIN or item.extra.get("missing_folders"):
-            self.notify("Go to a plugin first.", title="Only plugins can be turned off here")
+            skill = item is not None and item.kind is Kind.SKILL
+            how = "Type /skills in Claude Code to turn a skill off or on." if skill else "Go to a plugin first."
+            self.notify(how, title="Only plugins can be turned off here")
             return
         if len(item.children) > 1:
             self.notify("Open it with enter and choose one.", title=f"It has {len(item.children)} installs")

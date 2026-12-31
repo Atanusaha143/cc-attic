@@ -28,8 +28,9 @@ def agent(**kw):
     return _item(Kind.AGENT, **kw)
 
 
-def plugin(uses, tokens, age, hooks=False, last=5, state="on"):
-    extra = {"has_hooks": hooks, "has_mcp": False}
+def plugin(uses, tokens, age, hooks=False, last=5, state="on", leaves="chats"):
+    """`leaves`: where its use is recorded. "chats" for agents and servers, "counter" for only skills, or ""."""
+    extra = {"has_hooks": hooks, "has_mcp": False, "leaves": leaves}
     return _item(Kind.PLUGIN, uses=uses, last=last if uses else None, age=age, cost=tokens, state=state, extra=extra)
 
 
@@ -78,8 +79,17 @@ def orphan(state):
         (plugin(uses=3, tokens=8877, age=40), 33, False),
         (plugin(uses=9, tokens=10, age=400, last=100), 200, True),
         (plugin(uses=2, tokens=900, age=40), 33, False),
-        (plugin(uses=0, tokens=106, age=40, hooks=True), 33, False),
-        (plugin(uses=0, tokens=None, age=40, hooks=True), 33, False),
+        (plugin(uses=0, tokens=106, age=40, hooks=True), 33, True),  # it has more than its hook, and nobody uses it
+        (plugin(uses=0, tokens=106, age=40, hooks=True), 20, False),
+        (plugin(uses=0, tokens=106, age=40, hooks=True, leaves=""), 33, False),
+        (plugin(uses=0, tokens=None, age=40, hooks=True, leaves=""), 33, False),
+        (plugin(uses=0, tokens=2806, age=40, hooks=True, leaves=""), 33, True),
+        (plugin(uses=0, tokens=106, age=40, leaves=""), 33, False),  # a language server, a theme: no record of use
+        (plugin(uses=0, tokens=106, age=40, leaves="counter"), 3, True),  # the counter goes back further than chats
+        (plugin(uses=0, tokens=106, age=40, leaves="counter"), None, True),
+        (plugin(uses=0, tokens=106, age=20, leaves="counter"), 3, False),
+        (plugin(uses=3, tokens=106, age=400, last=183, leaves="counter"), 3, True),
+        (plugin(uses=3, tokens=106, age=400, last=80, leaves="counter"), 3, False),
         (plugin(uses=0, tokens=2806, age=40, hooks=True), 33, True),
         (plugin(uses=0, tokens=2806, age=40, state="off"), 33, False),
         (mcp(uses=0, first_seen=40), 33, True),
@@ -125,7 +135,14 @@ def reason(item, since=33):
 
 
 def test_wording():
-    assert reason(plugin(uses=0, tokens=106, age=40, hooks=True)) == "can't tell, runs by itself"
+    assert reason(plugin(uses=0, tokens=106, age=40, hooks=True, leaves="")) == "can't tell, runs by itself"
+    assert reason(plugin(uses=0, tokens=106, age=40, leaves="")) == "can't tell, it leaves no record of use"
+    assert reason(plugin(uses=0, tokens=106, age=40, leaves="counter"), 3) == (
+        "no use recorded, 106 tokens in every session"
+    )
+    assert reason(plugin(uses=3, tokens=106, age=400, last=183, hooks=True, leaves="counter"), 3) == (
+        "last used 183 days ago, 106 tokens in every session. Its hook also runs by itself"
+    )
     assert reason(agent(last=None, age=400), 40) == "no use in the last 40 days of records"
     assert reason(skill(last=None)) == "no use recorded"
     assert reason(skill(last=95)) == "last used 95 days ago"

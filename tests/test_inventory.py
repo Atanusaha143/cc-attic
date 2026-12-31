@@ -104,9 +104,22 @@ def test_installs_in_missing_folders_are_one_group(home):
 def test_plugin_cost_changes_the_suggestion(home):
     home.session("/w", when=NOW - 40 * DAY)
     home.plugin("p@m", [("user", None)], hooks=True, tokens=2806, mcp=["s"], installed=NOW - 50 * DAY)
-    assert by_id(look(home))["plugin:p@m"].reason == "can't tell, runs by itself"
+    assert by_id(look(home))["plugin:p@m"].reason == "no use in 40 days. Its hook also runs by itself"
     item = by_id(look(home, fill=True))["plugin:p@m"]
+    assert item.reason == "no use in 40 days, 2,806 tokens in every session. Its hook also runs by itself"
     assert item.suggested and (item.cost, item.cost_note) == (2806, "+ MCP")
+
+
+def test_a_skill_that_is_off_is_still_judged_by_its_use(home):
+    home.age(home.skill("old"), 200)
+    home.age(home.skill("used"), 200)
+    home.settings(skillOverrides={"old": "off", "used": "off"})
+    home.session("/w", calls=[("Skill", {"skill": "used"}, "t")], when=NOW)
+    items = by_id(look(home))
+    assert [(items[f"skill:user:{n}"].state, items[f"skill:user:{n}"].suggested) for n in ("old", "used")] == [
+        ("off", True),
+        ("off", False),
+    ]
 
 
 def test_a_plugin_that_is_off_costs_nothing(home):

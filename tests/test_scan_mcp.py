@@ -1,7 +1,7 @@
 import json
 
 from cc_attic.claude_cli import ClaudeCli
-from cc_attic.model import Scope
+from cc_attic.model import Kind, Scope
 from cc_attic.scan.mcp import scan_mcp
 from cc_attic.scan.plugins import scan_plugins
 from cc_attic.usage import scan_usage
@@ -97,3 +97,47 @@ def test_odd_shapes_are_skipped(home):
     home.claude_json(mcpServers={"ok": {"command": "x"}, "odd": "text"}, projects={str(a): None})
     (a / ".mcp.json").write_text(json.dumps(["x"]))
     assert set(by_name(scan(home, a))) == {"ok", "odd"}
+
+
+def with_plugins(home, *projects):
+    """The labels of everything with a server, by name and scope."""
+    cli = ClaudeCli(home.env)
+    usage = scan_usage(home.env)
+    plugins = scan_plugins(home.env, usage, cli)
+    items = [*plugins, *scan_mcp(home.env, usage, plugins, projects)]
+    return {(i.kind, i.name): i.labels for i in items}
+
+
+def test_a_plugin_with_the_tools_of_a_connector_says_so_on_both_sides(home):
+    home.claude_json(claudeAiMcpEverConnected=["claude.ai Context7"])
+    home.plugin("context7@m", [("user", None)], mcp=["context7"])
+    assert with_plugins(home) == {
+        (Kind.PLUGIN, "context7"): ["same tools as the claude.ai connector Context7"],
+        (Kind.MCP, "Context7"): ["also in the context7 plugin"],
+    }
+
+
+def test_a_plugin_with_the_tools_of_a_server_says_so_on_both_sides(home):
+    home.claude_json(mcpServers={"browser": {"command": "x"}})
+    home.plugin("web@m", [("user", None)], mcp=["browser"])
+    assert with_plugins(home) == {
+        (Kind.PLUGIN, "web"): ["same tools as the server browser"],
+        (Kind.MCP, "browser"): ["also in the web plugin"],
+    }
+
+
+def test_two_plugins_with_the_same_server_say_so(home):
+    home.plugin("one@m", [("user", None)], mcp=["browser"])
+    home.plugin("two@m", [("user", None)], mcp=["browser"])
+    assert with_plugins(home) == {
+        (Kind.PLUGIN, "one"): ["same tools as the two plugin"],
+        (Kind.PLUGIN, "two"): ["same tools as the one plugin"],
+    }
+
+
+def test_a_server_in_several_projects_is_named_once(home):
+    a, b = home.repo("w/a"), home.repo("w/b")
+    for project in (a, b):
+        (project / ".mcp.json").write_text('{"mcpServers": {"browser": {"command": "x"}}}')
+    home.plugin("web@m", [("user", None)], mcp=["browser"])
+    assert with_plugins(home, a, b)[Kind.PLUGIN, "web"] == ["same tools as the server browser"]

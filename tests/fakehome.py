@@ -402,9 +402,11 @@ class FakeHome:
             f.write(json.dumps(row) + "\n")
 
     def age(self, folder: Path, days: int) -> None:
-        """Makes every file in a folder this old."""
+        """Makes every file and link in a folder this old."""
+        when = NOW - days * DAY
         for path in [p for p in folder.rglob("*") if p.is_file()]:
-            set_mtime(path, NOW - days * DAY)
+            set_mtime(path, when)
+            os.utime(path, (when.timestamp(),) * 2, follow_symlinks=False)
 
     def program(self, name: str) -> None:
         """An installed program, next to the stand-in for `claude`."""

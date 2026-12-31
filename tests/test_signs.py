@@ -221,7 +221,8 @@ def test_a_pack_without_any_use_says_so(home):
 
 
 def test_a_pack_and_its_members_are_one_when_a_chat_looks_around(home):
-    home.age(home.pack("big-pack", ["a1", "a2", "a3", "a4"]), 200)
+    home.pack("big-pack", ["a1", "a2", "a3", "a4"])
+    home.age(home.claude / "skills", 200)
     home.session("/w", calls=[bash(f"cat ~/.claude/skills/{n}/SKILL.md", n) for n in ("a1", "a2", "a3", "a4")])
     assert find(look(home), "a1").suggested  # four skills: only looking through them
     home.session("/x", calls=[bash("ls ~/.claude/skills/a1 ~/.claude/skills/big-pack/a1 ~/.claude/skills/big-pack")])

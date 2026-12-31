@@ -77,7 +77,7 @@ class Item:
     labels: list[str] = field(default_factory=list)
     cost: int | None = None
     cost_note: str = ""  # "~", "+ MCP" or "unknown"
-    state: str = ""  # "on" or "off", for plugins
+    state: str = ""  # "on" or "off", for plugins. Skills only say "off"
     kept: bool = False
     note: str = ""
     children: list[Item] = field(default_factory=list)
