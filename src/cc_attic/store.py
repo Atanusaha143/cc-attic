@@ -1,0 +1,112 @@
+"""What cc-attic remembers itself: settings, marks, notes, when things were last used, and a log."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from cc_attic.env import Env
+from cc_attic.files import Unreadable, read_dict
+from cc_attic.settings import DEFAULTS, SETTINGS
+
+
+def private_folder(path: Path) -> Path:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def write_private(path: Path, data: Any) -> None:
+    """Replace the file in one step, readable only by the user."""
+    private_folder(path.parent)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(handle, "w") as file:
+            json.dump(data, file, indent=1)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
+class Store:
+    def __init__(self, env: Env) -> None:
+        self._dir = env.attic_dir
+        saved = self._load("settings.json")
+        usable = {s.key: saved[s.key] for s in SETTINGS if s.key in saved and s.valid(saved[s.key])}
+        self.settings: dict[str, Any] = {**DEFAULTS, **usable}
+        self._marks = self._load("marks.json")
+        self._seen = self._load("seen.json")
+
+    def _load(self, name: str) -> dict[str, Any]:
+        path = self._dir / name
+        try:
+            return read_dict(path)
+        except Unreadable:
+            os.replace(path, path.with_name(name + ".broken"))
+            return {}
+
+    # settings
+
+    def set(self, key: str, value: Any) -> None:
+        self.settings[key] = value
+        write_private(self._dir / "settings.json", {k: v for k, v in self.settings.items() if v != DEFAULTS[k]})
+
+    # marks and notes
+
+    def _change(self, item_id: str, identity: str | None, **change: Any) -> None:
+        self._marks.setdefault(item_id, {})["identity"] = identity
+        for key, mark in self._marks.items():
+            if key == item_id or (identity and mark.get("identity") == identity):
+                mark.update(change)
+        write_private(self._dir / "marks.json", self._marks)
+
+    def keep(self, item_id: str, on: bool, identity: str | None = None) -> None:
+        self._change(item_id, identity, kept=on)
+
+    def note(self, item_id: str, text: str, identity: str | None = None) -> None:
+        self._change(item_id, identity, note=text)
+
+    def mark_for(self, item_id: str, identity: str | None = None) -> tuple[bool, str]:
+        """Whether it's kept, and its note. `identity` finds a project that has moved."""
+        mark = self._marks.get(item_id)
+        if mark is None and identity:
+            mark = next((m for m in self._marks.values() if m.get("identity") == identity), None)
+        return (bool(mark.get("kept")), str(mark.get("note") or "")) if mark else (False, "")
+
+    # what was seen. Kept in memory until save_seen()
+
+    def _seen_time(self, item_id: str, key: str) -> datetime | None:
+        stamp = self._seen.get(item_id, {}).get(key)
+        return datetime.fromtimestamp(stamp, UTC) if stamp is not None else None
+
+    def saw_use(self, item_id: str, last: datetime | None) -> datetime | None:
+        """Remember a use, and return the latest one ever seen."""
+        known = self._seen_time(item_id, "used")
+        if last and (known is None or last > known):
+            self._seen.setdefault(item_id, {})["used"] = last.timestamp()
+            return last
+        return known
+
+    def first_seen(self, item_id: str, now: datetime) -> datetime:
+        known = self._seen_time(item_id, "first")
+        if known is None:
+            self._seen.setdefault(item_id, {})["first"] = now.timestamp()
+        return known or now
+
+    def save_seen(self) -> None:
+        write_private(self._dir / "seen.json", self._seen)
+
+    # log
+
+    def log(self, action: str, **facts: str | int) -> None:
+        private_folder(self._dir)
+        row = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "action": action, **facts}
+        handle = os.open(self._dir / "log.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(handle, "a") as file:
+            file.write(json.dumps(row) + "\n")

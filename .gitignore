@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+
+# Test and lint caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets
+.env
+.env.*
+
+# Editors and the system
+.idea/
+.vscode/
+.DS_Store
+
+# Only for working on this project, not part of it
+.claude/
+.superpowers/
+/docs/
+prototype/

@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cc-attic"
+version = "0.1.0"
+description = "See everything you have built up around Claude Code, and clear out what you no longer need."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["textual>=8.2,<9", "pyyaml>=6"]
+
+[project.scripts]
+cc-attic = "cc_attic.cli:run"
+cca = "cc_attic.cli:run"
+
+[dependency-groups]
+dev = ["pytest>=9", "pytest-asyncio>=1.5", "ruff>=0.17"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cc_attic"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["prototype", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
