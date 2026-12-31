@@ -6,15 +6,17 @@ from cc_attic.store import Store
 from cc_attic.trash import Trash
 from cc_attic.tui.app import AtticApp
 from cc_attic.tui.confirm import AskDialog
-from cc_attic.tui.trash_screen import ExpiredDialog, TrashScreen
+from cc_attic.tui.trash_screen import TrashScreen
 from tests.fakehome import DAY, NOW, SECRET, tree_state
-from tests.tui import go_to, on_screen, opened, ready, said
+from tests.test_trash import as_before, server
+from tests.tui import go_to, in_dialog, on_screen, opened, plain, ready, said
 
 
 class Bin:
     """Fills the Trash as it would have been some days ago."""
 
     def __init__(self, home):
+        home.finder_empties()
         self.home, self.store, self.days = home, Store(home.env), 0
         self.trash = Trash(home.env, self.store, lambda: NOW - self.days * DAY)
 
@@ -22,6 +24,10 @@ class Bin:
         self.days = days_ago
         paths = [self.home.write_file(f"w/{name}/{n}.md", "x" * size) for n in range(files)]
         return self.trash.move(name, "doc", paths, only_copy=only_copy)
+
+    def server(self, name, days_ago=0):
+        self.days = days_ago
+        return server(self.trash, name)
 
     def titles(self):
         return {e.title for e in self.trash.entries()}
@@ -46,62 +52,32 @@ async def type_text(pilot, text):
 # when the app opens
 
 
-async def test_start_deletes_expired_items_and_says_so(home, bin):
-    bin.put("old", days_ago=31), bin.put("new", days_ago=1)
+async def test_start_forgets_old_settings_and_says_so(home, bin):
+    bin.server("old", days_ago=31), bin.server("new", days_ago=1)
     home.session(home.at("w/x"), when=NOW - 2 * DAY)  # so the time in between really passed
     async with opened(home) as pilot:
-        assert "Deleted 1 expired thing" in said(pilot) and "Freed 12 KB" in said(pilot)
+        assert "Deleted 1 expired thing" in said(pilot) and "Freed" not in said(pilot)
     assert bin.titles() == {"new"}
 
 
-async def test_nothing_is_said_when_nothing_expired(home, bin):
-    bin.put("new", days_ago=1)
+async def test_files_are_left_to_the_mac(home, bin):
+    bin.put("plain", days_ago=31), bin.put("precious", days_ago=99, only_copy=True)
+    home.session(home.at("w/x"), when=NOW - 2 * DAY)
     async with opened(home) as pilot:
         assert said(pilot) == "" and pilot.app.screen is pilot.app.main
+        await open_trash(pilot)
+        assert on_screen(pilot).count("any day now") == 2
+    assert bin.titles() == {"plain", "precious"}
 
 
-async def test_expired_only_copy_is_asked_about_never_deleted(home, bin):
-    bin.put("precious", days_ago=99, only_copy=True)
-    for key in ("escape", "enter"):
-        async with opened(home) as pilot:
-            assert isinstance(pilot.app.screen, ExpiredDialog)
-            assert "precious" in on_screen(pilot) and "decide later" in on_screen(pilot)
-            await pilot.press(key)
-            await ready(pilot)
-            assert pilot.app.screen is pilot.app.main
-        assert bin.titles() == {"precious"}
-
-
-async def test_each_expired_only_copy_has_its_own_answer(home, bin):
-    for name in ("a", "b", "c", "d"):
-        bin.put(name, days_ago=40, only_copy=True)
+async def test_what_the_mac_deleted_is_no_longer_listed(home, bin):
+    bin.put("old", days_ago=31), bin.put("new", days_ago=1)
+    home.at("w/old").rmdir()
+    next(p for p in home.binned().values() if p.stat().st_ino == bin.trash.entries()[1].items[0].ino).unlink()
     async with opened(home) as pilot:
-        dialog = pilot.app.screen
-        for name, presses in (("a", 1), ("b", 2), ("c", 3)):  # keep, restore, delete. d: later
-            dialog.list.highlighted = [e.title for e in dialog.entries].index(name)
-            await pilot.press(*["right"] * presses)
-        text = on_screen(pilot)
-        assert all(t in text for t in ("keep 30 more days", "restore", "delete for good", "decide later"))
-        await pilot.press("enter")
-        await ready(pilot)
-        assert isinstance(pilot.app.screen, AskDialog) and "c" in on_screen(pilot)
-        await type_text(pilot, "delete")
-        await pilot.press("enter")
-        await ready(pilot)
-    assert bin.titles() == {"a", "d"} and home.at("w/b/0.md").exists() and not home.at("w/c/0.md").exists()
-    left = {e.title: e.expires for e in bin.trash.entries()}
-    assert left["a"] == NOW + 30 * DAY and left["d"] < NOW
-
-
-async def test_without_the_word_an_expired_only_copy_stays(home, bin):
-    bin.put("precious", days_ago=40, only_copy=True)
-    async with opened(home) as pilot:
-        await pilot.press("left", "enter")  # one to the left of "later" is "delete"
-        await ready(pilot)
-        assert isinstance(pilot.app.screen, AskDialog)
-        await pilot.press("escape")
-        await ready(pilot)
-    assert bin.titles() == {"precious"}
+        assert said(pilot) == "" and pilot.app.mover.count == 1
+        await open_trash(pilot)
+        assert "new" in on_screen(pilot) and "old" not in on_screen(pilot)
 
 
 async def test_interrupted_move_is_reported_at_start(home, bin):
@@ -114,7 +90,8 @@ async def test_interrupted_move_is_reported_at_start(home, bin):
 
 
 async def test_read_only_window_deletes_nothing_at_start(home, bin):
-    bin.put("old", days_ago=31), bin.put("precious", days_ago=99, only_copy=True)
+    bin.server("old", days_ago=31), bin.put("precious", days_ago=99, only_copy=True)
+    home.session(home.at("w/x"), when=NOW - 2 * DAY)
     entry = bin.put("half")
     record = home.at(".cc-attic/trash") / entry.id / "entry.json"
     record.write_text(json.dumps(json.loads(record.read_text()) | {"state": "moving"}))
@@ -122,9 +99,9 @@ async def test_read_only_window_deletes_nothing_at_start(home, bin):
     async with opened(home, read_only="Not here.") as pilot:
         assert pilot.app.screen is pilot.app.main
         await open_trash(pilot)
-        for key in ("r", "x", "e", "plus"):
+        for key in ("r", "x", "e"):
             await pilot.press(key)
-        assert isinstance(pilot.app.screen, TrashScreen) and said(pilot).count("Not here.") == 4
+        assert isinstance(pilot.app.screen, TrashScreen) and said(pilot).count("Not here.") == 3
     assert tree_state(home.at(".cc-attic/trash")) == before
 
 
@@ -147,7 +124,7 @@ async def test_empty_trash(home):
     async with opened(home) as pilot:
         await open_trash(pilot)
         assert "The Trash is empty" in on_screen(pilot)
-        for key in ("r", "x", "e", "plus", "enter", "space", "t"):
+        for key in ("r", "x", "e", "enter", "space", "t"):
             await pilot.press(key)
         assert isinstance(pilot.app.screen, TrashScreen)
         await pilot.press("escape")
@@ -160,7 +137,7 @@ async def test_it_shows_what_is_in_it(home, bin):
         assert "Trash" in on_screen(pilot)
         await open_trash(pilot)
         text = on_screen(pilot)
-        assert "2 things, 37 KB" in text and "deleted 30 days after they were moved" in text
+        assert "2 things, 37 KB" in text and "your Mac deletes files after 30 days" in text
         assert "one" in text and "2 files in ~/w/two" in text and "may be the only copy" in text and "~/w/one" in text
 
 
@@ -196,14 +173,15 @@ async def test_restoring_next_to_something_says_so(home, bin):
         assert "0 (restored).md was put next to what is there now" in said(pilot)
 
 
-async def test_plus_adds_30_days(home, bin):
-    bin.put("one", days_ago=10)
+async def test_restoring_says_what_is_no_longer_there(home, bin):
+    bin.put("two", files=2)
+    home.binned()["0.md"].unlink()
     async with opened(home) as pilot:
         await open_trash(pilot)
-        await pilot.press("plus")
+        await pilot.press("r")
         await ready(pilot)
-        assert "50 days left" in on_screen(pilot)
-    assert bin.trash.entries()[0].expires == NOW + 50 * DAY
+        assert "two is back" in said(pilot) and "0.md was no longer in the Mac Trash" in said(pilot)
+    assert home.at("w/two/1.md").exists() and bin.titles() == set()
 
 
 async def test_delete_now_asks_first(home, bin):
@@ -285,12 +263,38 @@ async def test_a_delete_that_fails_says_so(home, bin, monkeypatch):
         assert "Permission denied" in said(pilot) and "partly deleted" in on_screen(pilot)
 
 
-async def test_never_expiring_things_say_so(home, bin):
+async def test_when_nothing_deletes_them_it_says_so(home, bin):
+    home.finder_empties(False)
     bin.store.set("trash_days", 0)
-    bin.put("one", days_ago=300)
+    bin.put("one", days_ago=300), bin.server("db", days_ago=300)
     async with opened(home) as pilot:
         await open_trash(pilot)
-        assert "never deleted by itself" in on_screen(pilot) and "stays" in on_screen(pilot)
+        assert "files stay until the Mac Trash is emptied" in on_screen(pilot) and on_screen(pilot).count("stays") == 2
+
+
+async def test_what_an_older_version_kept_says_so(home, bin):
+    as_before(home, bin.put("one", days_ago=300, only_copy=True))
+    async with opened(home) as pilot:
+        assert said(pilot) == "" and pilot.app.screen is pilot.app.main
+        await open_trash(pilot)
+        about = plain(pilot.app.screen.details(), 200)
+        assert "stays" in on_screen(pilot) and "cc-attic keeps this one itself" in about and "your Mac" not in about
+        await pilot.press("r")
+        await ready(pilot)
+    assert home.at("w/one/0.md").exists()
+
+
+async def test_emptying_says_that_the_rest_of_the_mac_trash_stays(home, bin):
+    other = home.write_file(".Trash/holiday.jpg")
+    bin.put("one")
+    async with opened(home) as pilot:
+        await open_trash(pilot)
+        await pilot.press("e")
+        await ready(pilot)
+        assert "Everything else in the Mac Trash stays" in in_dialog(pilot)
+        await pilot.press("right", "enter")
+        await ready(pilot)
+    assert bin.titles() == set() and list(home.at(".Trash").iterdir()) == [other]
 
 
 async def test_the_trash_fits_a_small_window(home, bin):
@@ -303,14 +307,10 @@ async def test_the_trash_fits_a_small_window(home, bin):
 # found by the independent review
 
 
-async def test_when_the_time_may_not_have_passed_it_asks(home, bin):
-    bin.put("old", days_ago=31)  # no chat since then, so the clock may be wrong
+async def test_when_the_time_may_not_have_passed_settings_stay(home, bin):
+    bin.server("old", days_ago=31)  # no chat since then, so the clock may be wrong
     async with opened(home) as pilot:
-        text = on_screen(pilot)
-        assert isinstance(pilot.app.screen, ExpiredDialog) and "decide later" in text
-        assert "may be the only copy" not in text and "clock" in text
-        await pilot.press("escape")
-        await ready(pilot)
+        assert said(pilot) == "" and pilot.app.screen is pilot.app.main
     assert bin.titles() == {"old"}
 
 

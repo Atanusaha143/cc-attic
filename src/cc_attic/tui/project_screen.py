@@ -212,8 +212,8 @@ class ProjectScreen(Browser[set[str]]):
             about = ABOUT[row.id.partition(":")[2]]
             title = Text(row.name, f"bold {p.fg}")
             return Stack(title, Text(plural(len(row.members), "item"), p.dim), Text(f"\n{about}", p.fg))
-        trash_days = self._inv.settings["trash_days"]
-        about = about_item(row.item, self.app.env, p, self.app.now(), trash_days)
+        back = self.app.mover.trash.way_back(row.item.kind)
+        about = about_item(row.item, self.app.env, p, self.app.now(), back)
         if row.item is self.project or row.item.kind is Kind.CHAT:
             return about
         lines = preview(row.item).splitlines()

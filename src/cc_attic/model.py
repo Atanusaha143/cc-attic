@@ -28,6 +28,9 @@ class Kind(StrEnum):
     ORPHAN_CHATS = "orphan_chats"
 
 
+BY_COMMAND = (Kind.PLUGIN, Kind.MCP, Kind.MARKETPLACE)  # only the claude command can remove these
+
+
 class Scope(StrEnum):
     ENTERPRISE = "enterprise"
     USER = "user"

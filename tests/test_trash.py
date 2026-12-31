@@ -2,16 +2,20 @@ import errno
 import json
 import os
 import stat
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
+from cc_attic import system_trash
 from cc_attic import trash as module
+from cc_attic.model import Kind
 from cc_attic.store import Store
 from cc_attic.trash import Refused, Trash, guard, single_instance
 from tests.fakehome import NOW, SECRET, tree_state
 
 PLUGIN = {"do": "plugin", "id": "p@m", "scope": "user"}
+SERVER = {"do": "mcp", "name": "db", "scope": "user", "config": {}}
 
 
 class Clock:
@@ -27,6 +31,12 @@ class Clock:
 
 class Crash(BaseException):
     """The app or the computer stops at once: nothing gets to clean up."""
+
+
+@pytest.fixture(params=["mac", "linux"])
+def home(home, request):
+    home.mac = request.param == "mac"
+    return home
 
 
 @pytest.fixture
@@ -45,16 +55,36 @@ def left(home):
     return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
 
 
+def server(trash, name="db", **more):
+    """Settings of a server that was removed. Only cc-attic keeps those, so only it can forget them."""
+    return trash.move(name, "mcp", [], only_copy=False, action=SERVER, **more)
+
+
+def as_before(home, entry):
+    """Makes it look as in the first versions, which kept the files themselves."""
+    folder = home.at(".cc-attic/trash") / entry.id
+    record = json.loads((folder / "entry.json").read_text())
+    for number, row in enumerate(record["items"]):
+        place = folder / f"files/{number}" / os.path.basename(row["src"])
+        place.parent.mkdir(parents=True)
+        os.rename(row.pop("place"), place)
+        row.pop("ino")
+        row["stored"] = f"files/{number}/{place.name}"
+    record |= {"format": 1, "expires": (entry.removed + timedelta(days=30)).isoformat()}
+    (folder / "entry.json").write_text(json.dumps(record))
+    return folder
+
+
 # moving and restoring
 
 
 def test_move_and_restore_round_trip(home, trash):
     p = home.write_file("w/a/specs/x.md", "hello")
     e = trash.move("x", "doc", [p], only_copy=True)
-    assert not p.exists()
+    assert not p.exists() and home.binned()["x.md"].read_text() == "hello"
     assert [(i.src, i.size > 0) for i in e.items] == [(p, True)]
     assert trash.restore(e.id) == [p] and p.read_text() == "hello"
-    assert trash.entries() == [] and left(home) == []
+    assert trash.entries() == [] and left(home) == [] and home.binned() == {}
 
 
 def test_a_folder_comes_back_exactly_as_it_was(home, trash):
@@ -81,7 +111,7 @@ def test_entries_are_read_back_newest_first(home, clock):
         ("one", "doc", True, "done"),
     ]
     assert found[0].action == PLUGIN
-    assert found[1].removed == NOW and found[1].expires == NOW + timedelta(days=30)
+    assert found[0].expires is None and found[1].removed == NOW  # its file stays until the Trash is emptied
 
 
 def test_restore_one_file_of_many(home, trash):
@@ -327,19 +357,26 @@ def test_a_broken_record_is_reported_and_its_files_stay(home, trash):
     e = trash.move("x", "cache", [home.write_file("w/a.md", "1")], only_copy=False)
     folder = home.at(".cc-attic/trash") / e.id
     (folder / "entry.json").write_text("{half")
-    assert trash.entries() == [] and trash.due() == ([], [])
+    assert trash.entries() == [] and trash.due() == []
     said = trash.recover()
     assert len(said) == 1 and e.id in said[0]
-    assert (folder / "files/0/a.md").read_text() == "1"
+    assert home.binned()["a.md"].read_text() == "1"
 
 
-@pytest.mark.parametrize("stored", ["../../../w/precious", "/etc/hosts", "files/../../x", "files/0", ""])
-def test_a_record_that_points_elsewhere_is_not_followed(home, trash, stored):
+@pytest.mark.parametrize(
+    "change",
+    [
+        *({"stored": s} for s in ("../../../w/precious", "/etc/hosts", "files/../../x", "files/0", "", "bin/x")),
+        *({"place": n} for n in ("../w/precious", "..", ".", "", "/etc/hosts", "/x/.Trash/../y", "/.Trash", 5)),
+        *({"ino": n} for n in ("5", True, 1.5)),
+    ],
+)
+def test_a_record_that_points_elsewhere_is_not_followed(home, trash, change):
     home.write_file("w/precious")
     e = trash.move("x", "cache", [home.write_file("w/a.md", "1")], only_copy=False)
     record = home.at(".cc-attic/trash") / e.id / "entry.json"
     data = json.loads(record.read_text())
-    data["items"][0]["stored"] = stored
+    data["items"][0] |= change
     record.write_text(json.dumps(data))
     assert trash.entries() == []
     assert home.at("w/precious").exists()
@@ -359,7 +396,7 @@ def test_delete_frees_space_and_removes_only_that_entry(home, trash):
 def test_only_a_folder_in_the_trash_can_be_deleted(home, trash, name):
     home.write_file("w/a.md")
     entry = trash.move("b", "doc", [home.write_file("w/b.md")], only_copy=True)
-    for change in (trash.delete, trash.restore, trash.extend, trash.forget):
+    for change in (trash.delete, trash.restore, trash.forget):
         with pytest.raises(Refused):
             change(name)
     assert home.at("w/a.md").exists() and left(home) == [entry.id]
@@ -368,12 +405,12 @@ def test_only_a_folder_in_the_trash_can_be_deleted(home, trash, name):
 def test_an_entry_that_is_a_link_is_never_followed(home, trash):
     """Even when everything in it looks right."""
     e = trash.move("x", "cache", [home.write_file("w/a.md")], only_copy=False)
-    folder = home.at(".cc-attic/trash") / e.id
+    folder = as_before(home, e)
     folder.rename(home.at("w/elsewhere"))
     folder.symlink_to(home.at("w/elsewhere"))
     assert trash.entries() == []
-    for change in (trash.delete, trash.restore, trash.extend):
-        with pytest.raises(Refused, match="no longer in the Trash"):
+    for change in (trash.delete, trash.restore):
+        with pytest.raises(Refused, match="no longer in the"):
             change(e.id)
     trash.recover()
     assert home.at("w/elsewhere/files/0/a.md").exists() and folder.is_symlink()
@@ -384,7 +421,7 @@ def test_read_only_folders_can_be_deleted(home, trash):
     folder.chmod(0o500)
     e = trash.move("out", "output", [home.at("w/out")], only_copy=False)
     trash.delete(e.id)
-    assert left(home) == []
+    assert left(home) == [] and home.binned() == {}
 
 
 def test_links_inside_a_deleted_folder_are_not_followed(home, trash):
@@ -402,7 +439,7 @@ def test_another_disk_inside_an_entry_is_not_deleted(home, trash, monkeypatch):
     monkeypatch.setattr(module, "disk_of", lambda p: 99 if "mounted" in str(p) else real(p))
     with pytest.raises(Refused, match="different disk"):
         trash.delete(e.id)
-    assert (home.at(".cc-attic/trash") / e.id / "files/0/out/mounted/a.md").exists()
+    assert (home.binned()["out"] / "mounted/a.md").exists()
     assert trash.entries()[0].state == "done"
 
 
@@ -426,32 +463,34 @@ def test_a_delete_that_fails_can_be_tried_again(home, trash, monkeypatch):
 # time
 
 
-def test_due_splits_only_copies(home, trash, clock):
-    a = trash.move("a", "cache", [home.write_file("w/a")], only_copy=False)
-    b = trash.move("b", "doc", [home.write_file("w/b")], only_copy=True)
+def test_the_settings_of_a_server_are_forgotten_in_time(home, trash, clock):
+    a, b = server(trash, "a"), server(trash, "b")
+    trash.mark(b.id, "done", only_copy=True)  # it came back without all of its settings
     home.session(home.at("w/x"), when=NOW + timedelta(days=28))  # so the time in between really passed
     clock.add(days=29)
-    assert trash.due() == ([], [])
+    assert trash.due() == []
     clock.add(days=2)
-    assert [[e.id for e in part] for part in trash.due()] == [[a.id], [b.id]]
+    assert [e.id for e in trash.due()] == [a.id]
 
 
 def test_zero_days_never_expires(home, trash, clock):
-    early = trash.move("a", "cache", [home.write_file("w/a")], only_copy=False)
+    early = server(trash, "a")
     trash.store.set("trash_days", 0)
-    assert trash.move("b", "cache", [home.write_file("w/b")], only_copy=False).expires is None
+    assert server(trash, "b").expires is None
     clock.add(days=900)
-    assert early.expires and trash.due() == ([], [])  # turned off means off, also for what was already there
+    assert early.expires and trash.due() == []  # turned off means off, also for what was already there
 
 
-def test_more_time(home, trash, clock):
-    e = trash.move("a", "cache", [home.write_file("w/a")], only_copy=False)
-    clock.add(days=10)
-    trash.extend(e.id)
-    assert trash.entries()[0].expires == NOW + timedelta(days=60)
-    clock.add(days=90)
-    trash.extend(e.id)
-    assert trash.entries()[0].expires == NOW + timedelta(days=130)  # counted from today once it has expired
+def test_the_computer_keeps_the_time_for_files(home, trash, clock):
+    """Whatever cc-attic's own period is, and even when they may be the only copy."""
+    home.finder_empties()
+    trash = Trash(home.env, trash.store, clock)
+    trash.store.set("trash_days", 5)
+    e = trash.move("a", "doc", [home.write_file("w/a")], only_copy=False)
+    assert e.expires == trash.get(e.id).expires == (NOW + timedelta(days=30) if home.mac else None)
+    home.session(home.at("w/x"), when=NOW + timedelta(days=40))
+    clock.add(days=50)
+    assert trash.due() == [] and trash.get(e.id).items
 
 
 # what may never move
@@ -557,11 +596,10 @@ def test_what_may_move(home):
 def test_log_has_no_secrets(home, trash):
     action = {"do": "mcp", "name": "db", "scope": "user", "config": {"env": {"K": SECRET}}}
     e = trash.move("db", "mcp", [home.write_file("w/a.md")], only_copy=False, action=action)
-    trash.extend(e.id)
     trash.delete(e.id)
     log = home.at(".cc-attic/log.jsonl").read_text()
     assert SECRET not in log
-    assert [json.loads(line)["action"] for line in log.splitlines()] == ["move", "extend", "delete"]
+    assert [json.loads(line)["action"] for line in log.splitlines()] == ["move", "delete"]
 
 
 def test_second_window_cannot_change_anything(home):
@@ -632,7 +670,7 @@ def test_a_full_disk_changes_nothing_in_the_trash(home, trash, monkeypatch):
     e = trash.move("x", "doc", [p], only_copy=True)
     before = tree_state(home.at(".cc-attic/trash"))
     full_disk(monkeypatch)
-    for change in (trash.restore, trash.extend, lambda entry_id: trash.mark(entry_id, "restoring")):
+    for change in (trash.restore, lambda entry_id: trash.mark(entry_id, "restoring")):
         with pytest.raises(Refused, match="No space left"):
             change(e.id)
     assert tree_state(home.at(".cc-attic/trash")) == before and not p.exists()
@@ -641,10 +679,10 @@ def test_a_full_disk_changes_nothing_in_the_trash(home, trash, monkeypatch):
 def test_a_broken_record_can_be_neither_restored_nor_deleted(home, trash):
     e = trash.move("x", "cache", [home.write_file("w/a.md")], only_copy=False)
     (home.at(".cc-attic/trash") / e.id / "entry.json").write_text("{half")
-    for change in (trash.restore, trash.delete, trash.extend):
+    for change in (trash.restore, trash.delete):
         with pytest.raises(Refused, match="record can't be read"):
             change(e.id)
-    assert (home.at(".cc-attic/trash") / e.id / "files/0/a.md").exists()
+    assert home.binned()["a.md"].exists()
 
 
 def test_an_entry_with_files_is_not_forgotten(home, trash):
@@ -665,7 +703,7 @@ def test_a_log_that_cannot_be_written_does_not_hide_a_move(home, trash):
 
 
 def test_a_longer_time_counts_for_what_is_already_there(home, trash):
-    a = trash.move("a", "doc", [home.write_file("w/a")], only_copy=False)
+    a = server(trash)
     trash.store.set("trash_days", 365)
     assert trash.get(a.id).expires == NOW + timedelta(days=365)
     trash.store.set("trash_days", 7)  # it was promised 30 days, and less time is only for what comes later
@@ -675,51 +713,51 @@ def test_a_longer_time_counts_for_what_is_already_there(home, trash):
 # clocks that are wrong
 
 
-def test_nothing_is_deleted_by_itself_unless_the_time_really_passed(home, trash, clock):
-    a = trash.move("a", "doc", [home.write_file("w/a")], only_copy=False)
+def test_nothing_is_forgotten_unless_the_time_really_passed(home, trash, clock):
+    a = server(trash)
     clock.add(365)  # wrong for one start: nothing else on this computer is that new
-    assert [[e.id for e in part] for part in trash.due()] == [[], [a.id]]
+    assert trash.due() == []
     home.session(home.at("w/x"), when=clock())  # Claude Code runs with the same wrong clock
-    assert [[e.id for e in part] for part in trash.due()] == [[], [a.id]]
+    assert trash.due() == []
     home.session(home.at("w/y"), when=NOW + timedelta(days=5))  # and it was used for some days before that
-    assert [[e.id for e in part] for part in trash.due()] == [[], [a.id]]
+    assert trash.due() == []
     home.session(home.at("w/z"), when=NOW + timedelta(days=29))
-    assert [[e.id for e in part] for part in trash.due()] == [[a.id], []]
+    assert [e.id for e in trash.due()] == [a.id]
 
 
-def test_what_was_moved_with_a_wrong_clock_is_asked_about(home, trash, clock):
+def test_what_was_removed_with_a_wrong_clock_stays(home, trash, clock):
     home.session(home.at("w/x"), when=NOW - timedelta(days=25))  # the newest chat, but nobody knows how old that is
     clock.add(-3000)
-    a = trash.move("a", "doc", [home.write_file("w/a")], only_copy=False)
+    server(trash)
     clock.add(3000 + 7)
     home.session(home.at("w/y"), when=NOW + timedelta(days=4))
-    assert [[e.id for e in part] for part in trash.due()] == [[], [a.id]]
+    assert trash.due() == []
 
 
 @pytest.mark.parametrize("text", ['{"trash_days": 0,}', '{"trash_days": "never"}', "[]"])
-def test_nothing_is_deleted_by_itself_while_the_period_is_unknown(home, trash, clock, text):
-    a = trash.move("a", "doc", [home.write_file("w/a")], only_copy=False)
+def test_nothing_is_forgotten_while_the_period_is_unknown(home, trash, clock, text):
+    a = server(trash)
     home.session(home.at("w/x"), when=NOW + timedelta(days=29))
     clock.add(40)
     settings = home.write_file(".cc-attic/settings.json", text)
     again = Trash(home.env, Store(home.env), clock)
-    assert again.due() == ([], []) and settings.read_text() == text
+    assert again.due() == [] and settings.read_text() == text
     settings.unlink()
-    assert [[e.id for e in part] for part in again.due()] == [[a.id], []]
+    assert [e.id for e in again.due()] == [a.id]
 
 
 def test_a_period_set_in_another_window_counts(home, trash, clock):
-    trash.move("a", "doc", [home.write_file("w/a")], only_copy=False)
+    server(trash)
     home.session(home.at("w/x"), when=NOW + timedelta(days=29))
     clock.add(40)
     Store(home.env).set("trash_days", 365)
-    assert trash.due() == ([], [])
+    assert trash.due() == []
 
 
 def test_a_move_while_the_clock_is_behind_counts_from_the_newest_file(home, trash, clock):
     home.session(home.at("w/x"), when=NOW - timedelta(hours=1))
     clock.add(-3000)
-    a = trash.move("a", "doc", [home.write_file("w/a")], only_copy=False)
+    a = server(trash)
     assert a.removed == NOW - timedelta(hours=1)
     assert trash.get(a.id).expires == NOW - timedelta(hours=1) + timedelta(days=30)
 
@@ -738,14 +776,15 @@ def test_a_record_with_an_unknown_part_is_left_alone(home, trash, change):
     e = trash.move("a", "doc", [home.write_file("w/a")], only_copy=False)
     record = home.at(".cc-attic/trash") / e.id / "entry.json"
     record.write_text(json.dumps(json.loads(record.read_text()) | change))
-    assert trash.entries() == [] and trash.due() == ([], [])
-    assert len(trash.recover()) == 1 and (record.parent / "files/0/a").exists()
+    assert trash.entries() == [] and trash.due() == []
+    assert len(trash.recover()) == 1 and home.binned()["a"].exists()
 
 
 def test_files_that_finder_leaves_do_not_get_in_the_way(home, trash):
     e = trash.move("a", "doc", [home.write_file("w/a"), home.write_file("w/b")], only_copy=False)
+    folder = as_before(home, e)
     for place in ("", "files", "files/0", "files/1"):
-        home.write_file(home.at(".cc-attic/trash") / e.id / place / ".DS_Store")
+        home.write_file(folder / place / ".DS_Store")
     assert len(trash.restore(e.id)) == 2 and left(home) == []
 
 
@@ -798,3 +837,344 @@ def test_a_full_disk_can_be_emptied(home, trash, monkeypatch):
     full_disk(monkeypatch)
     trash.delete(e.id)
     assert left(home) == []
+
+
+# what others do in the computer's Trash
+
+
+def test_when_the_trash_was_emptied_nothing_is_listed(home, trash, clock):
+    e = trash.move("two", "doc", [home.write_file("w/a.md"), home.write_file("w/b.md")], only_copy=True)
+    for place in home.binned().values():
+        place.unlink()
+    assert trash.entries() == []
+    for change in (trash.restore, trash.delete):
+        with pytest.raises(Refused, match="no longer in the (Mac )?Trash"):
+            change(e.id)
+    assert trash.recover() == [] and left(home) == [e.id]
+    clock.add(91)  # by then it isn't coming back
+    assert trash.recover() == [] and left(home) == []
+
+
+def test_what_shows_up_again_is_listed_again(home, trash):
+    """It may only have been out of sight, for example in a folder that somebody made in the Trash."""
+    p = home.write_file("w/a.md", "1")
+    e = trash.move("a", "doc", [p], only_copy=True)
+    place, away = home.binned()["a.md"], home.at("w/away")
+    place.rename(away)
+    assert trash.entries() == [] and trash.recover() == []
+    away.rename(place)
+    assert [i.id for i in trash.entries()] == [e.id] and trash.restore(e.id) == [p] and p.read_text() == "1"
+
+
+def test_what_was_renamed_in_the_mac_trash_is_found(home, trash):
+    if not home.mac:
+        pytest.skip("a number on the disk says too little on Linux")
+    p = home.write_file("w/a.md", "1")
+    e = trash.move("a", "doc", [p], only_copy=True)
+    home.binned()["a.md"].rename(home.env.trash_dir / "better name.md")
+    assert trash.recover() == [] and trash.restore(e.id) == [p] and p.read_text() == "1"
+
+
+def test_another_trash_folder_later_changes_nothing(home, trash, clock):
+    """Such as a terminal with another XDG_DATA_HOME."""
+    p = home.write_file("w/a.md", "1")
+    e = trash.move("a", "doc", [p], only_copy=True)
+    folder = home.at("other/.Trash" if home.mac else "other/Trash/files")
+    other = Trash(replace(home.env, trash_dir=folder), Store(home.env), clock)
+    assert other.recover() == [] and [i.id for i in other.entries()] == [e.id]
+    assert other.restore(e.id) == [p] and home.binned() == {} and left(home) == []
+
+
+def test_where_the_computer_puts_it_is_what_counts(home, trash, monkeypatch):
+    """The Mac has more than one Trash folder, for example in iCloud Drive."""
+    first, second = home.write_file("w/a.md", "1"), home.write_file("w/b.md", "2")
+    folder = home.at("cloud/.Trash" if home.mac else "cloud/Trash/files")
+    folder.mkdir(parents=True)
+
+    def elsewhere(path, planned):
+        os.rename(path, folder / path.name)
+        return folder / path.name
+
+    monkeypatch.setattr(trash.bin, "put", elsewhere)
+    a, b = (trash.move(p.name, "doc", [p], only_copy=True) for p in (first, second))
+    assert len(trash.entries()) == 2 and trash.restore(a.id) == [first] and first.read_text() == "1"
+    trash.delete(b.id)
+    assert list(folder.iterdir()) == [] and trash.entries() == []
+
+
+def test_what_is_still_there_can_be_restored(home, trash):
+    a, b = home.write_file("w/a.md", "1"), home.write_file("w/b.md", "2")
+    e = trash.move("two", "doc", [a, b], only_copy=True)
+    home.binned()["a.md"].unlink()
+    (entry,) = trash.entries()
+    assert [i.src for i in entry.items] == [b] and entry.gone == [a]
+    assert trash.recover() == [] and trash.restore(e.id) == [b] and b.read_text() == "2" and left(home) == []
+
+
+def test_what_finder_put_back_is_no_longer_listed(home, trash):
+    p = home.write_file("w/a.md", "1")
+    trash.move("a", "doc", [p], only_copy=True)
+    home.binned()["a.md"].rename(p)
+    assert trash.entries() == [] and trash.recover() == [] and left(home) == [] and p.read_text() == "1"
+
+
+def test_something_else_with_the_same_name_is_left_alone(home, trash):
+    e = trash.move("a", "doc", [home.write_file("w/a.md", "1")], only_copy=True)
+    place = home.binned()["a.md"]
+    place.rename(home.at("w/taken-out.md"))
+    place.write_text("somebody else's")
+    for change in (trash.restore, trash.delete):
+        with pytest.raises(Refused):
+            change(e.id)
+    trash.recover()
+    assert place.read_text() == "somebody else's" and not home.at("w/a.md").exists()
+
+
+def test_deleting_leaves_everything_else_in_the_trash(home, trash):
+    other = home.write_file(home.env.trash_dir / "holiday.jpg")
+    e = trash.move("app", "project", [home.repo("w/app")], only_copy=False, whole_project=home.at("w/app"))
+    assert trash.delete(e.id) > 0
+    assert list(home.env.trash_dir.iterdir()) == [other] and left(home) == []
+
+
+def hide(monkeypatch, home):
+    """As in a terminal without access to the Mac's Trash: it can't be listed."""
+    listing = os.scandir
+
+    def hidden(path):
+        if str(path) == str(home.env.trash_dir):
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        return listing(path)
+
+    monkeypatch.setattr(system_trash.os, "scandir", hidden)
+
+
+def test_without_access_to_the_trash_it_all_works(home, trash, monkeypatch):
+    a, b = home.write_file("w/a.md", "1"), home.write_file("w/b.md", "2")
+    first, second = (trash.move(p.name, "doc", [p], only_copy=True) for p in (a, b))
+    hide(monkeypatch, home)
+    assert trash.restore(first.id) == [a] and a.read_text() == "1"
+    trash.delete(second.id)
+    monkeypatch.undo()
+    assert trash.entries() == [] and home.binned() == {} and left(home) == []
+
+
+def test_interrupted_where_the_trash_cannot_be_looked_into(home, clock):
+    """The computer stopped right after a move, before the name in the Trash was written down."""
+    a, b = home.write_file("w/a.md", "1"), home.write_file("w/b.md", "2")
+    if not home.mac:
+        pytest.skip("on Linux the name is always known before")
+    with pytest.MonkeyPatch.context() as patch:
+        crash_at(patch, "after_first_rename")
+        patch.setattr(system_trash.SystemTrash, "plan", lambda self, path, taken=(): None)  # only macOS knows it
+        patch.setattr(
+            system_trash.SystemTrash, "put", lambda self, path, plan: os.rename(path, self.folder / path.name)
+        )
+        home.env.trash_dir.mkdir()
+        with pytest.raises(Crash):
+            Trash(home.env, Store(home.env), clock).move("two", "doc", [a, b], only_copy=True)
+    again = Trash(home.env, Store(home.env), clock)
+    with pytest.MonkeyPatch.context() as patch:
+        hide(patch, home)
+        (said,) = again.recover()
+        assert "a.md" in said and "Put Back" in said and b.exists() and left(home)
+        assert [[i.src for i in e.items] for e in again.entries()] == [[a]]
+    # the user puts it back, as the message says
+    home.binned()["a.md"].rename(a)
+    with pytest.MonkeyPatch.context() as patch:
+        hide(patch, home)
+        again.recover()
+    assert left(home) == [] and (a.read_text(), b.read_text()) == ("1", "2")
+
+
+def test_the_trash_itself_stays(home, trash):
+    inside = home.write_file(home.env.trash_dir / "x/a.md")
+    for path in (inside, inside.parent, home.env.trash_dir):
+        with pytest.raises(Refused, match="in the (Mac )?Trash|holds the (Mac )?Trash"):
+            trash.move("x", "project", [path], only_copy=False, whole_project=path)
+    assert inside.exists()
+
+
+# what an older version kept itself
+
+
+def test_what_an_older_version_kept_stays_until_the_user_decides(home, trash, clock):
+    a, b = home.write_file("w/a.md", "1"), home.write_file("w/b.md", "2")
+    e = trash.move("two", "doc", [a, b], only_copy=False)
+    as_before(home, e)
+    home.session(home.at("w/x"), when=NOW + timedelta(days=40))
+    clock.add(days=50)
+    assert trash.due() == [] and trash.get(e.id).expires is None and trash.recover() == []
+    trash.restore(e.id, ["files/0/a.md"])
+    assert a.read_text() == "1" and [i.src for i in trash.get(e.id).items] == [b]
+    trash.delete(e.id)
+    assert left(home) == [] and not b.exists()
+
+
+def test_files_that_were_deleted_by_hand_do_not_stop_the_others(home, trash):
+    a, b = home.write_file("w/a.md", "1"), home.write_file("w/b.md", "2")
+    e = trash.move("two", "doc", [a, b], only_copy=False)
+    (as_before(home, e) / "files/0/a.md").unlink()
+    assert trash.restore(e.id) == [b] and left(home) == [] and trash.entries() == []
+
+
+# in words
+
+
+def test_it_says_how_long_things_can_be_restored(home):
+    def back(kind):
+        return Trash(home.env, Store(home.env), lambda: NOW).way_back(kind)
+
+    name = "the Mac Trash" if home.mac else "the Trash"
+    assert back(Kind.DOC) == f"You can restore it until {name} is emptied."
+    assert back(Kind.MCP) == "You can restore it for 30 days."
+    home.finder_empties()
+    Store(home.env).set("trash_days", 0)
+    assert back(Kind.MCP) == "You can restore it at any time."
+    if home.mac:
+        assert back(Kind.DOC) == "You can restore it for 30 days. Then your Mac deletes it."
+
+
+# found by the second independent review
+
+
+def test_saved_data_in_the_trash_is_never_deleted_by_itself(home, trash, clock):
+    home.finder_empties()
+    trash = Trash(home.env, trash.store, clock)
+    data = home.write_file(".claude/plugins/data/p-m/state.json", "saved").parent
+    e = trash.move("p", "plugin", [data], only_copy=False, action=PLUGIN)
+    home.session(home.at("w/x"), when=NOW + timedelta(days=29))
+    clock.add(40)
+    assert trash.due() == []
+    place = home.binned()["p-m"]
+    place.rename(home.at("deleted-by-the-computer"))
+    assert [i.id for i in trash.due()] == [e.id]  # the computer deleted the data, so only the settings are left
+
+
+def test_a_file_that_is_saved_again_during_the_move_is_not_lost(home, trash, monkeypatch):
+    """Editors replace the file, so it has another number from then on."""
+    a, b = home.write_file("w/a.md", "1"), home.write_file("w/b.md", "2")
+    put = trash.bin.put
+
+    def slowly(path, planned):
+        if path == a:
+            home.write_file("w/new", "newer").rename(b)
+        return put(path, planned)
+
+    monkeypatch.setattr(trash.bin, "put", slowly)
+    e = trash.move("two", "doc", [a, b], only_copy=True)
+    assert len(trash.get(e.id).items) == 2 and trash.restore(e.id) == [a, b] and b.read_text() == "newer"
+
+
+def test_recovering_says_what_is_no_longer_there(home, clock):
+    a, b = home.write_file("w/a.md", "1"), home.write_file("w/b.md", "2")
+    with pytest.MonkeyPatch.context() as patch:
+        crash_at(patch, "after_last_rename")
+        with pytest.raises(Crash):
+            Trash(home.env, Store(home.env), clock).move("two", "doc", [a, b], only_copy=True)
+    home.binned()["a.md"].unlink()
+    (said,) = Trash(home.env, Store(home.env), clock).recover()
+    assert "a.md was no longer in" in said and "b.md" not in said and b.read_text() == "2"
+
+
+def test_a_full_disk_while_deleting_loses_track_of_nothing(home, trash, monkeypatch):
+    p = home.write_file("w/a.md", "1")
+    e = trash.move("a", "doc", [p], only_copy=True)
+    with pytest.MonkeyPatch.context() as patch:
+        full_disk(patch)
+        patch.setattr(module.shutil, "rmtree", lambda *a, **k: (_ for _ in ()).throw(Crash))
+        with pytest.raises(Crash):
+            trash.delete(e.id)
+    (entry,) = trash.entries()
+    assert home.binned() == {} and entry.id == e.id and entry.kept and entry.expires is None
+    trash.recover()
+    assert trash.restore(e.id) == [p] and p.read_text() == "1" and left(home) == []
+
+
+def test_a_delete_that_did_not_start_changes_nothing(home, trash, monkeypatch):
+    p = home.write_file("w/a.md", "1")
+    e = trash.move("a", "doc", [p], only_copy=True)
+
+    def fails(*args):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module.os, "rename", fails)
+        with pytest.raises(Refused, match="Permission denied"):
+            trash.delete(e.id)
+    assert trash.get(e.id).state == "done" and trash.recover() == []
+    assert trash.restore(e.id) == [p] and p.read_text() == "1"
+
+
+def test_moving_many_files_writes_the_note_only_twice(home, trash, monkeypatch):
+    write, calls = module.write_private, []
+    monkeypatch.setattr(module, "write_private", lambda *args: (calls.append(1), write(*args)))
+    trash.move("many", "doc", [home.write_file(f"w/{n}.md") for n in range(20)], only_copy=False)
+    assert len(calls) == 2
+
+
+def test_recovering_a_finished_restore_does_not_say_that_something_is_left(home, clock):
+    p = home.write_file("w/a.md", "1")
+    trash = Trash(home.env, Store(home.env), clock)
+    e = trash.move("a", "doc", [p], only_copy=True)
+    with pytest.MonkeyPatch.context() as patch:
+        crash_at(patch, "after_first_rename")
+        with pytest.raises(Crash):
+            trash.restore(e.id)
+    (said,) = trash.recover()
+    assert "still in the Trash" not in said and p.exists() and left(home) == []
+
+
+def test_an_interrupted_move_of_an_older_version_leaves_no_note(home, trash):
+    p = home.write_file("w/a.md", "1")
+    folder = as_before(home, trash.move("a", "doc", [p], only_copy=True))
+    record = json.loads((folder / "entry.json").read_text())
+    (folder / "entry.json").write_text(json.dumps(record | {"state": "moving"}))
+    (folder / "files/0/a.md").rename(p)  # it was stopped right after putting it back
+    (said,) = trash.recover()
+    assert "no longer" not in said and left(home) == [] and p.read_text() == "1"
+
+
+def test_a_file_that_is_saved_again_is_known_before_it_goes(home, clock):
+    a, b = home.write_file("w/a.md", "1"), home.write_file("w/b.md", "2")
+    trash = Trash(home.env, Store(home.env), clock)
+    put = trash.bin.put
+
+    def slowly(path, planned):
+        if path == a:
+            home.write_file("w/new", "newer").rename(b)
+        place = put(path, planned)
+        if path == b:
+            raise Crash
+        return place
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(trash.bin, "put", slowly)
+        with pytest.raises(Crash):
+            trash.move("two", "doc", [a, b], only_copy=True)
+    (said,) = Trash(home.env, Store(home.env), clock).recover()
+    assert "no longer" not in said and (a.read_text(), b.read_text()) == ("1", "newer")
+
+
+def test_what_is_out_of_sight_stays_in_the_note(home, trash):
+    paths = [home.write_file(f"w/{n}.md", n) for n in "abc"]
+    e = trash.move("three", "doc", paths, only_copy=True)
+    place, away = home.binned()["a.md"], home.at("w/away")
+    place.rename(away)
+    trash.restore(e.id, ["bin/1"])
+    away.rename(place)
+    assert [i.src.name for i in trash.get(e.id).items] == ["c.md", "a.md"]
+
+
+def test_a_note_never_leads_to_something_outside_the_trash(home, trash):
+    precious = home.write_file("w/precious.md", "mine")
+    e = trash.move("a", "doc", [home.write_file("w/a.md")], only_copy=False)
+    path = home.at(".cc-attic/trash") / e.id / "entry.json"
+    record = json.loads(path.read_text())
+    record["items"][0] |= {"place": str(precious), "ino": os.lstat(precious).st_ino}
+    path.write_text(json.dumps(record))
+    for change in (trash.delete, trash.restore):
+        with pytest.raises(Refused, match="can't be read"):
+            change(e.id)
+    trash.recover()
+    assert precious.read_text() == "mine"

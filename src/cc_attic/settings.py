@@ -56,7 +56,12 @@ SETTINGS = (
         "look in your terminal history for signs of use: yes or no. Nothing from it is stored",
         choices=("yes", "no"),
     ),
-    Setting("trash_days", 30, "delete things from the Trash after this many days. 0 means never", 0),
+    Setting(
+        "trash_days",
+        30,
+        "forget removed plugins and MCP servers after this many days. 0 means never",
+        0,
+    ),
     Setting(
         "colours", "auto", "colours of the app: auto, lamp, paper or slate", choices=("auto", "lamp", "paper", "slate")
     ),

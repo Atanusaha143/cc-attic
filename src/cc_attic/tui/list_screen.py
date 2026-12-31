@@ -342,7 +342,8 @@ class ListScreen(Browser[None]):
             return Text()
         if row.item is None:
             return about_group(row.name, row.members, self.palette)
-        return about_item(row.item, self.app.env, self.palette, self.app.now(), self.inv.settings["trash_days"])
+        back = self.app.mover.trash.way_back(row.item.kind)
+        return about_item(row.item, self.app.env, self.palette, self.app.now(), back)
 
     def action_shelf(self, shelf: int) -> None:
         self.shelf, self.scope_filter, self.only_kept = shelf, None, False

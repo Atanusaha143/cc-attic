@@ -72,7 +72,7 @@ class AtticApp(App[None]):
             )  # fmt: skip
         if self.store.period_unknown:
             self.notify(
-                f"Nothing in the Trash is deleted by itself until {self.env.short(self.env.attic_dir)}/settings.json "
+                f"cc-attic deletes nothing by itself until {self.env.short(self.env.attic_dir)}/settings.json "
                 "is repaired or deleted.",
                 title="Some settings can't be read", severity="warning", markup=False, timeout=12,
             )  # fmt: skip

@@ -2,9 +2,10 @@
 
 See everything you have built up around Claude Code in one place, and clear out what you no longer need.
 
-If you try a lot of skills, plugins, MCP servers and small projects, they pile up in different places, and it's hard to
-remember what is still in use. cc-attic lists all of it, shows when each thing was last used and what it costs, and
-suggests what looks like a leftover. What you choose goes to a Trash, and you can put it back for 30 days.
+If you try a lot of skills, plugins, MCP servers and small projects, they pile up in different places, and it's hard
+to remember what is still in use. cc-attic lists all of it, shows when each thing was last used and what it costs, and
+suggests what looks like a leftover. What you choose goes to your computer's own Trash, and you can put it back until
+that is emptied.
 
 ![The list of suggestions, with the reasons on the right](assets/cc-attic.png)
 
@@ -52,7 +53,7 @@ keep, and it's never suggested again.
 | `enter` | open a project or a plugin and pick single things inside |
 | `t` | move what you picked to the Trash. It shows everything first, and Cancel is preselected |
 | `u` | undo the last move |
-| `z` | open the Trash: restore, delete now, or keep longer |
+| `z` | open the Trash: restore, or delete now |
 | `k` | keep it, so it's never suggested |
 | `o` | turn a plugin off or on. In a project: show only what looks unused |
 | `/` | search |
@@ -67,16 +68,20 @@ cca settings      # see and change the settings, such as the number of days
 
 ## The Trash
 
-- Things are renamed into `~/.cc-attic/trash`, never copied. That frees no space until they are deleted.
-- After 30 days they are deleted the next time you open the app. `cca settings trash-days 90` changes that, and `0` turns
-  it off.
-- **What may be the only copy is never deleted without asking.** That is work that isn't on a remote, files that git
-  ignores or doesn't know, and skills without a known source.
-- It also asks when Claude Code wasn't used in the days before something expires, because the clock may be wrong.
-- If the settings file can't be read, nothing is deleted by itself.
-- Restoring never overwrites anything.
+- Files and folders go to the Mac Trash, or to the Trash of your Linux desktop. They are moved, never copied, so that
+  frees no space until they are deleted.
+- **Your computer deletes files, not cc-attic.** On a Mac that happens after 30 days when "Remove items from the Trash
+  after 30 days" is on in Finder's settings. Otherwise they stay until the Trash is emptied.
+- Until then, `r` puts something back where it was. It never overwrites anything. On a Mac, Put Back in Finder works
+  too, but only for one file or folder at a time: a project comes back without its chats.
+- **What may be the only copy gets a question of its own before it's moved,** because the Trash doesn't ask before
+  it's emptied. That is work that isn't on a remote, files that git ignores or doesn't know, and skills without a
+  known source.
+- Deleting something from cc-attic's list deletes only that. Everything else in your Trash stays.
 - Plugins and MCP servers are removed and brought back with the `claude` command. A plugin may come back in a newer
-  version, and you may have to sign in to a server again.
+  version, and you may have to sign in to a server again. cc-attic keeps their settings itself for 30 days, and
+  forgets them the next time you open it after that. `cca settings trash-days 90` changes that, and `0` turns it off.
+  Data that a plugin saved goes to the Trash like any other file.
 
 ## What it never touches
 
@@ -87,16 +92,18 @@ changes a repository, so a worktree has to be removed with git or the app that m
 background and sends nothing anywhere. Only the `claude` command may use the network, for example to install a plugin
 again.
 
-Its own files are in `~/.cc-attic`, readable only by you. The Trash can hold the settings of MCP servers you removed,
-including their passwords.
+Its own files are in `~/.cc-attic`, readable only by you. They can include the settings of MCP servers you removed, with
+their passwords.
 
 ## Remove cc-attic
 
-Restore what you still want from the Trash first. Then:
+Open the app and press `z` first. Restore the plugins and MCP servers you still want, because that isn't possible
+afterwards. If an older version left files there that cc-attic "keeps itself", restore those too: the last command
+deletes them for good. All other files are in your computer's Trash and stay there. Then:
 
 ```sh
 uv tool uninstall cc-attic
-rm -r ~/.cc-attic     # this also deletes everything in the Trash for good
+rm -r ~/.cc-attic     # your marks and notes, and what the app itself still keeps
 ```
 
 ## License

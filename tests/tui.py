@@ -59,6 +59,11 @@ def plain(renderable, width=60) -> str:
     return out.getvalue()
 
 
+def in_dialog(pilot) -> str:
+    """What the dialog says, without the screen behind it."""
+    return " ".join(" ".join(str(w.content) for w in pilot.app.screen.query("Static")).split())
+
+
 def on_screen(pilot) -> str:
     """The text a person sees right now."""
     return "\n".join(strip.text for strip in pilot.app.screen._compositor.render_strips())

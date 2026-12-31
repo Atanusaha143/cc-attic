@@ -66,7 +66,7 @@ def _settings(env: Env, name: str | None, words: list[str]) -> int:
         print(f"{file} can't be read. Repair or delete it first", file=sys.stderr)
         return 2
     if store.period_unknown:
-        print(f"{file} can't be read. Until that's repaired, the Trash deletes nothing by itself", file=sys.stderr)
+        print(f"{file} can't be read. Until that's repaired, cc-attic deletes nothing by itself", file=sys.stderr)
     for setting in chosen:
         value = store.settings[setting.key]
         note = f" (default {setting.text(setting.default)})" if value != setting.default else ""

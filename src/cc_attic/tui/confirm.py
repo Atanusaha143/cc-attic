@@ -18,8 +18,9 @@ from textual.worker import get_current_worker
 
 from cc_attic.facts import full_name, plural
 from cc_attic.files import clean
-from cc_attic.model import Item
+from cc_attic.model import BY_COMMAND, Item
 from cc_attic.removal import Check
+from cc_attic.trash import Trash
 from cc_attic.tui.look import LOCKED, NOT_PICKED, PICKED, Card, ItemList
 from cc_attic.words import size_text
 
@@ -129,9 +130,9 @@ class ConfirmDialog(Question[list[Item]]):
 
     BINDINGS: ClassVar[list[BindingType]] = [Binding("space", "untick", priority=True)]
 
-    def __init__(self, items: Sequence[Item], look: Callable[[Item], Check], trash_days: int) -> None:
+    def __init__(self, items: Sequence[Item], look: Callable[[Item], Check], trash: Trash) -> None:
         super().__init__()
-        self._items, self._look, self._days = items, look, trash_days
+        self._items, self._look, self._trash = items, look, trash
         self.checks: list[Check] = []
         self._off: set[str] = set()
         self._ready = False
@@ -189,21 +190,29 @@ class ConfirmDialog(Question[list[Item]]):
     def _summary(self, going: Sequence[Check]) -> Text:
         p, text = self.app.palette, Text()
         records = sum(bool(c.item.extra.get("stale")) for c in going)
+        by_command = sum(c.item.kind in BY_COMMAND for c in going) - records
+        files = len(going) - records - by_command
         copies = sum(bool(c.only_copy) for c in going)
-        chats = sum(c.chats for c in going if not c.only_copy)  # the others are asked about first
-        lines = []
-        if len(going) > records:
-            lines.append(("Moving frees no space until it is deleted from the Trash.", p.dim))
-            keeps = (
-                f"You can put it back for {self._days} days." if self._days else "It stays there until you delete it."
-            )
-            lines.append((keeps, p.dim))
-        if chats and self._days:
-            are = "chat is" if chats == 1 else "chats are"
-            lines.append((f"{chats} {are} deleted for good after {self._days} days.", p.fg))
+        chats = sum(c.chats for c in going)
+        data = any(c.paths for c in going if c.item.kind in BY_COMMAND)
+        days, lines = self._trash.bin.days, []
+        if files:
+            until = f"for {days} days. Then your Mac deletes them" if days else "until it's emptied"
+            lines.append((f"Files go to {self._trash.bin.name}. You can restore them {until}.", p.dim))
+            lines.append(("That frees no space until they are deleted.", p.dim))
+        if by_command:
+            keep = self._trash.store.settings["trash_days"]
+            long = f"for {plural(keep, 'day')}" if keep else "until you delete them"
+            lines.append((f"cc-attic keeps the settings of plugins and servers {long}, to bring them back.", p.dim))
+        if data:
+            lines.append((f"Data that a plugin saved goes to {self._trash.bin.name}.", p.dim))
+        if chats:
+            go = "chat goes along, and is" if chats == 1 else "chats go along, and are"
+            when = f"after {days} days" if days else f"when {self._trash.bin.name} is emptied"
+            lines.append((f"{chats} {go} deleted for good {when}.", p.fg))
         if copies:
-            they = "it is" if copies == 1 else "they are"
-            lines.append((f"{copies} may be the only copy. You are asked before {they} deleted.", p.risk))
+            them = "it" if copies == 1 else "them"
+            lines.append((f"{copies} may be the only copy. You are asked about {them} next.", p.risk))
         if records:
             what = "This" if records == len(going) else f"Cleaning up {plural(records, 'record')} of missing folders"
             lines.append((f"{what} can't be undone: there is no folder to put anything back into.", p.risk))

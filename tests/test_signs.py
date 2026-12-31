@@ -65,7 +65,7 @@ def test_a_skill_whose_program_runs_is_in_use(old):
 def test_the_number_of_uses_stands_with_the_sign_it_belongs_to(old):
     old.program("graphify")
     old.session("/w", calls=[bash("graphify query 'x'")])
-    text = plain(about_item(find(look(old), "graphify"), old.env, PALETTES["lamp"], NOW, 30), 100)
+    text = plain(about_item(find(look(old), "graphify"), old.env, PALETTES["lamp"], NOW, ""), 100)
     lines = [" ".join(line.split()) for line in text.splitlines()]
     assert "Last used today" in lines
     assert "5 months ago Started as a skill, 4 times" in lines

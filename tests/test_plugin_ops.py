@@ -185,6 +185,31 @@ def test_failed_restore_keeps_the_entry(home, desk):
     assert left.state == "done" and len(left.items) == 1
 
 
+def test_a_plugin_comes_back_when_the_mac_deleted_its_data(home, desk):
+    home.plugin("p@m", [("user", None)])
+    home.write_file(".claude/plugins/data/p-m/state.json", "saved")
+    entry = desk.ops.remove(desk.install("p"))
+    (data,) = home.binned().values()
+    data.rename(home.at("deleted-by-the-mac"))
+    said = desk.ops.restore(entry)
+    assert "Its saved data was no longer in the Mac Trash" in said
+    assert desk.installs() == [("user", None)] and desk.trash.entries() == []
+
+
+def test_an_interrupted_removal_says_when_the_data_is_gone(home, desk):
+    home.plugin("p@m", [("user", None)])
+    home.write_file(".claude/plugins/data/p-m/state.json", "saved")
+    item = desk.install("p")
+    with pytest.MonkeyPatch.context() as patch:
+        crash_during(patch, desk, "before")
+        with pytest.raises(Crash):
+            desk.ops.remove(item)
+    (data,) = home.binned().values()
+    data.rename(home.at("deleted-by-the-mac"))
+    (said,) = Desk(home).ops.recover()
+    assert "p stays" in said and "Its saved data was no longer in the Mac Trash" in said
+
+
 def test_restore_needs_the_project_folder(home, desk, app):
     home.plugin("p@m", [("local", app)])
     entry = desk.ops.remove(desk.install("p", "local"))

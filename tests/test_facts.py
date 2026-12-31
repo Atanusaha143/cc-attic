@@ -46,11 +46,10 @@ def test_locked_items_say_how_to_do_it_yourself():
 
 
 def test_what_removing_means():
-    assert "for 7 days" in " ".join(if_removed(item(Kind.CACHE), 7))
-    assert "at any time" in " ".join(if_removed(item(Kind.CACHE), 0))
+    assert if_removed(item(Kind.CACHE), "It comes back.") == ["It comes back."]
     project = item(Kind.PROJECT, path=Path("/w"), extra={"sessions": [1, 2]})
-    assert "your code and its 2 chats" in if_removed(project, 30)[0]
-    assert "nothing to restore" in if_removed(item(extra={"missing_folders": True}), 30)[0]
+    assert "your code and its 2 chats" in if_removed(project, "")[0]
+    assert "nothing to restore" in if_removed(item(extra={"missing_folders": True}), "")[0]
 
 
 def test_a_worktree_is_explained():

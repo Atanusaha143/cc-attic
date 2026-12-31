@@ -15,11 +15,12 @@ from cc_attic.tui.dialogs import TextDialog
 from cc_attic.tui.project_screen import ProjectScreen
 from cc_attic.words import size_text
 from tests.fakehome import DAY, NOW, snapshot
-from tests.tui import go_to, names, on_screen, opened, plain, ready, said
+from tests.tui import go_to, in_dialog, names, on_screen, opened, plain, ready, said
 
 
 @pytest.fixture
 def stocked(home):
+    home.finder_empties()
     app = home.repo("w/shop", remote="me/shop", files={"main.py": "x"})
     home.write(app, "specs/one.md", "specs/two.md", "specs/three.md")
     home.session(app, "s1", prompt="hello")
@@ -50,6 +51,10 @@ async def ask(pilot):
 async def confirm(pilot):
     await pilot.press("right", "enter")
     await ready(pilot)
+    if isinstance(pilot.app.screen, AskDialog):  # something may be the only copy
+        assert "may be the only copy" in on_screen(pilot)
+        await pilot.press("right", "enter")
+        await ready(pilot)
 
 
 def trash(home):
@@ -73,9 +78,13 @@ async def test_dialog_lists_everything_with_sizes_and_warnings(stocked):
         assert "Move 2 things to the Trash?" in text and "KB" in text
         assert "may be the only copy: no known source" in text
         assert "stays: 1 skill still uses this folder: part" in text
-        assert "frees no space until it is deleted" in text
-        assert "2 chats are deleted for good after 30 days" in text
-        assert "1 may be the only copy" in text and "old-bot  in old-bot" not in text
+        assert "Files go to the Mac Trash. You can restore them for 30 days. Then your Mac deletes them." in in_dialog(
+            pilot
+        )
+        assert "settings of plugins" not in text
+        assert "That frees no space until they are deleted" in text
+        assert "2 chats go along, and are deleted for good after 30 days" in text
+        assert "1 may be the only copy. You are asked about it next" in text and "old-bot  in old-bot" not in text
 
 
 async def test_cancel_is_preselected_and_escape_changes_nothing(stocked):
@@ -212,7 +221,7 @@ async def test_the_app_does_not_quit_while_moving(stocked, monkeypatch):
     monkeypatch.setattr("cc_attic.tui.moving.move_all", slow)
     async with opened(stocked) as pilot:
         await pilot.press("7")
-        await pick(pilot, "mine")
+        await pick(pilot, "theirs")
         await ask(pilot)
         await pilot.press("right", "enter")
         await asyncio.sleep(0.05)
@@ -222,7 +231,7 @@ async def test_the_app_does_not_quit_while_moving(stocked, monkeypatch):
         assert not isinstance(pilot.app.screen, ConfirmDialog)
         go.set()
         await ready(pilot)
-        assert "mine" not in listed(pilot)
+        assert "theirs" not in listed(pilot)
 
 
 # inside a project
@@ -400,7 +409,7 @@ async def test_marks_that_cannot_be_saved_are_reported(stocked):
     assert stocked.at(".cc-attic/marks.json").read_text() == "{half"
 
 
-async def test_chats_of_an_only_copy_are_not_said_to_go_by_themselves(stocked):
+async def test_chats_of_an_only_copy_are_mentioned_too(stocked):
     stocked.write_file("w/old-bot/.git/info/exclude", "docs/\n")
     stocked.write_file("w/old-bot/docs/plan.md")
     async with opened(stocked) as pilot:
@@ -408,15 +417,15 @@ async def test_chats_of_an_only_copy_are_not_said_to_go_by_themselves(stocked):
         await pick(pilot, "old-bot")
         await ask(pilot)
         text = on_screen(pilot)
-        assert "may be the only copy: git ignores docs" in text and "You are asked before it is deleted" in text
-        assert "deleted for good after" not in text
+        assert "may be the only copy: git ignores docs" in text and "You are asked about it next" in text
+        assert "2 chats go along, and are deleted for good after 30 days" in text
 
 
 @pytest.mark.parametrize("text", ['{"trash_days": 0,}', '{"trash_days": "never"}'])
 async def test_it_says_that_nothing_is_deleted_while_the_period_is_unknown(stocked, text):
     stocked.write_file(".cc-attic/settings.json", text)
     async with opened(stocked) as pilot:
-        assert "Nothing in the Trash is deleted by itself until ~/.cc-attic/settings.json is repaired" in said(pilot)
+        assert "cc-attic deletes nothing by itself until ~/.cc-attic/settings.json is repaired" in said(pilot)
 
 
 # the keys at the bottom
@@ -494,3 +503,100 @@ async def test_a_worktree_says_why_it_stays_before_it_is_picked(stocked):
         await go_to(pilot, "group:specs")
         await pilot.press("space")
         assert [i.name for i in pilot.app.screen.picked_items()] == ["new.md"]  # what is in it can still go
+
+
+# what may be the only copy
+
+
+async def test_an_only_copy_gets_a_question_of_its_own(stocked):
+    async with opened(stocked) as pilot:
+        await pilot.press("7")
+        await pick(pilot, "mine", "theirs")
+        await ask(pilot)
+        await pilot.press("right", "enter")
+        await ready(pilot)
+        text = in_dialog(pilot)
+        assert isinstance(pilot.app.screen, AskDialog) and "This may be the only copy" in text
+        assert "mine: no known source" in text and "theirs" not in text and "chat" not in text
+        assert "Your Mac deletes it after 30 days and doesn't ask again" in text
+        await pilot.press("enter")  # Cancel is preselected
+        await ready(pilot)
+        assert trash(stocked).entries() == [] and len(pilot.app.main.selected) == 2
+        await ask(pilot)
+        await confirm(pilot)
+    assert {e.title for e in trash(stocked).entries()} == {"mine", "theirs"}
+
+
+async def test_unticked_only_copies_are_not_asked_about(stocked):
+    async with opened(stocked) as pilot:
+        await pilot.press("7")
+        await pick(pilot, "mine", "theirs")
+        dialog = await ask(pilot)
+        dialog.list.highlighted = [c.item.name for c in dialog.checks].index("mine")
+        await pilot.press("space", "right", "enter")
+        await ready(pilot)
+        assert pilot.app.screen is pilot.app.main
+    assert {e.title for e in trash(stocked).entries()} == {"theirs"}
+
+
+async def test_when_the_mac_never_empties_its_trash(stocked):
+    stocked.finder_empties(False)
+    async with opened(stocked) as pilot:
+        await pilot.press("7")
+        await pick(pilot, "mine", "old-bot")
+        await ask(pilot)
+        text = in_dialog(pilot)
+        assert "You can restore them until it's emptied" in text and "30 days" not in text
+        await pilot.press("right", "enter")
+        await ready(pilot)
+        assert "Emptying the Mac Trash deletes it, and that doesn't ask again" in in_dialog(pilot)
+
+
+async def test_settings_of_plugins_are_kept_by_the_app(stocked):
+    async with opened(stocked) as pilot:
+        await pilot.press("3")
+        await go_to(pilot, "p")
+        await pilot.press("space")
+        await ask(pilot)
+        text = in_dialog(pilot)
+        assert "cc-attic keeps the settings of plugins and servers for 30 days" in text and "Mac Trash" not in text
+
+
+async def test_chats_that_go_along_are_always_mentioned(stocked):
+    stocked.finder_empties(False)
+    stocked.write_file("w/old-bot/docs/plan.md")  # so it may be the only copy
+    async with opened(stocked) as pilot:
+        await pilot.press("7")
+        await pick(pilot, "old-bot")
+        await ask(pilot)
+        assert "2 chats go along, and are deleted for good when the Mac Trash is emptied" in in_dialog(pilot)
+        await pilot.press("right", "enter")
+        await ready(pilot)
+        assert "with its 2 chats" in in_dialog(pilot)
+
+
+async def test_what_became_an_only_copy_while_asking_stays(stocked):
+    skill, old = stocked.claude / "skills/theirs/SKILL.md", stocked.at("w/old-bot")
+    async with opened(stocked) as pilot:
+        await pilot.press("7")
+        await pick(pilot, "theirs", "old-bot")
+        dialog = await ask(pilot)
+        assert not any(c.only_copy for c in dialog.checks)
+        stocked.write_file(skill, skill.read_text() + "my own change\n")
+        stocked.git(old, "commit", "-q", "--allow-empty", "-m", "not pushed")
+        await pilot.press("right", "enter")
+        await ready(pilot)
+        text = on_screen(pilot)
+        assert "2 things stayed" in text and text.count("may be the only copy now") == 2
+    assert "my own change" in skill.read_text() and old.exists() and trash(stocked).entries() == []
+
+
+async def test_saved_data_of_a_plugin_is_mentioned(stocked):
+    stocked.plugin("q@m", [("user", None)])
+    stocked.write_file(".claude/plugins/data/q-m/state.json", "saved")
+    async with opened(stocked) as pilot:
+        await pilot.press("3")
+        await go_to(pilot, "q")
+        await pilot.press("space")
+        await ask(pilot)
+        assert "Data that a plugin saved goes to the Mac Trash" in in_dialog(pilot)

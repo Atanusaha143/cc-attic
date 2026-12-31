@@ -64,7 +64,7 @@ def _signs(item: Item, palette: Palette, now: datetime) -> Table:
     return table
 
 
-def about_item(item: Item, env: Env, palette: Palette, now: datetime, trash_days: int) -> RenderableType:
+def about_item(item: Item, env: Env, palette: Palette, now: datetime, back: str) -> RenderableType:
     p, parts = palette, []
 
     def part(title: str, lines: Sequence[str], colour: str = "") -> None:
@@ -96,7 +96,7 @@ def about_item(item: Item, env: Env, palette: Palette, now: datetime, trash_days
     part("Good to know", [sentence(label) for label in item.labels])
     part("Other copies", [sentence(copy) for copy in item.extra.get("copies_say", ())])
     if not item.lock:
-        part("If you remove it", if_removed(item, trash_days))
+        part("If you remove it", if_removed(item, back))
         if why := only_copy(item):
             parts.append(Text(f"! This may be the only copy: {', '.join(why)}.", p.risk))
     return Group(*parts)

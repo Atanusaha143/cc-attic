@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
 import tempfile
 import uuid
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -59,18 +61,32 @@ def tree_state(folder: Path) -> dict[str, tuple[int, int]]:
 
 
 def snapshot(root: Path) -> dict[str, tuple[int, int]]:
-    skip = (".cc-attic", ".stub.json", "claude-calls.jsonl")
+    skip = (".cc-attic", ".Trash", ".stub.json", "claude-calls.jsonl")
     return {k: v for k, v in tree_state(root).items() if not k.startswith(skip)}
 
 
 class FakeHome:
+    mac = True  # what kind of computer it is on, whatever the tests run on
+
     def __init__(self, root: Path) -> None:
         self.root = root
         (root / ".claude/projects").mkdir(parents=True, exist_ok=True)
 
     @property
     def env(self) -> Env:
-        return Env.detect(home=self.root)
+        folder = self.at(".Trash" if self.mac else ".local/share/Trash/files")
+        return replace(Env.detect(home=self.root), mac=self.mac, trash_dir=folder)
+
+    def binned(self) -> dict[str, Path]:
+        """What is in the computer's own Trash: the name each thing had, and where it is now."""
+        found = sorted(self.env.trash_dir.iterdir()) if self.env.trash_dir.exists() else []
+        return {re.sub(r" [0-9a-f]{4}(?=\.|$)", "", p.name): p for p in found}
+
+    def finder_empties(self, on: bool = True) -> None:
+        """Finder's setting to delete what has been in the Trash for 30 days."""
+        settings = self.at("Library/Preferences/com.apple.finder.plist")
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_bytes(plistlib.dumps({"FXRemoveOldTrashItems": on}, fmt=plistlib.FMT_BINARY))
 
     @property
     def claude(self) -> Path:

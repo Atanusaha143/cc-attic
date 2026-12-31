@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Collection, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -13,9 +14,9 @@ from cc_attic.facts import full_name, only_copy, plural
 from cc_attic.files import REBUILDABLE, Unreadable, clean, is_missing, is_within, walk
 from cc_attic.gitinfo import Owned, Repo, borrows_from, is_worktree, repo
 from cc_attic.inventory import Inventory
-from cc_attic.model import Item, Kind, Scope
+from cc_attic.model import BY_COMMAND, Item, Kind, Scope
 from cc_attic.outcome import Outcome
-from cc_attic.plugin_ops import PluginOps
+from cc_attic.plugin_ops import PluginOps, saved_data
 from cc_attic.scan.data import caches, versions
 from cc_attic.scan.parts import chat_paths
 from cc_attic.scan.projects import (
@@ -39,7 +40,6 @@ from cc_attic.usage import last_time, modified, newest_change, running, unknown_
 CHANGED = "it changed after the list was made. Press r to look again"
 RUNNING = "a Claude Code session is running here"
 NOT_IN_GIT = ["it isn't in git"]
-BY_COMMAND = (Kind.PLUGIN, Kind.MCP, Kind.MARKETPLACE)
 _AFTERWARDS = {
     Kind.PLUGIN: ["Putting it back installs it again, which may bring a newer version"],
     Kind.MCP: ["After putting it back you may need to sign in to it again"],
@@ -273,6 +273,9 @@ def check(
             raise Refused(item.lock)
         if item.kind in BY_COMMAND:
             found.warnings += [] if item.extra.get("stale") else _AFTERWARDS[item.kind]
+            if item.kind is Kind.PLUGIN and not item.extra.get("stale"):
+                with suppress(Unreadable):  # removing it will say so
+                    found.paths = saved_data(env, item.extra["plugin_id"])
             return found
         if item.path is None or (item.kind is not Kind.ORPHAN_CHATS and not os.path.lexists(item.path)):
             raise Refused(f"{clean(item.name, 60)} is no longer there")
@@ -325,9 +328,14 @@ def _title(items: Sequence[Item]) -> str:
     return f"{clean(first.name, 60)} in {where}" if len(items) == 1 else f"{plural(len(items), 'thing')} in {where}"
 
 
-def _move(items: Sequence[Item], inv: Inventory, env: Env, store: Store, trash: Trash) -> list[Outcome]:
+def _move(
+    items: Sequence[Item], inv: Inventory, env: Env, store: Store, trash: Trash, agreed: Collection[str] | None
+) -> list[Outcome]:
     looked = Looked(env, inv)
     checks = [check(i, inv, env, store, looked=looked) for i in items]
+    for c in checks:
+        if c.only_copy and not c.refused and agreed is not None and c.item.id not in agreed:
+            c.refused = f"it may be the only copy now: {', '.join(c.only_copy)}. Move it again to be asked about that"
     good = [c for c in checks if not c.refused]
     entry, error = None, None
     if good:
@@ -358,14 +366,22 @@ def _run(item: Item, inv: Inventory, env: Env, store: Store, ops: PluginOps) -> 
 
 
 def move_all(
-    items: Sequence[Item], inv: Inventory, env: Env, store: Store, trash: Trash, ops: PluginOps
+    items: Sequence[Item],
+    inv: Inventory,
+    env: Env,
+    store: Store,
+    trash: Trash,
+    ops: PluginOps,
+    agreed: Collection[str] | None = None,
 ) -> list[Outcome]:
-    """Moves each of them, after checking it once more. One that fails doesn't stop the others."""
+    """Moves each of them, after checking it once more. One that fails doesn't stop the others.
+
+    `agreed` holds the possible only copies that the user was asked about. Any other one that turns up stays."""
     done: dict[str, Outcome] = {}
     for group in _groups(items):
         if group[0].kind in BY_COMMAND:
             found = [_run(i, inv, env, store, ops) for i in group]
         else:
-            found = _move(group, inv, env, store, trash)
+            found = _move(group, inv, env, store, trash, agreed)
         done |= {o.item.id: o for o in found}
     return [done[i.id] for i in items]

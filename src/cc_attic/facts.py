@@ -110,9 +110,8 @@ def why_locked(item: Item) -> str:
     return f"{text} To do it yourself: {item.extra['command']}" if item.extra.get("command") else text
 
 
-def if_removed(item: Item, trash_days: int) -> list[str]:
-    """What moving an item to the Trash means."""
-    back = f"You can restore it for {plural(trash_days, 'day')}." if trash_days else "You can restore it at any time."
+def if_removed(item: Item, back: str) -> list[str]:
+    """What moving an item to the Trash means. `back` says how long it can be restored."""
     extra = item.extra
     if item.kind is Kind.PLUGIN and extra.get("missing_folders"):
         return ["Claude Code forgets these installs. There is nothing to restore."]

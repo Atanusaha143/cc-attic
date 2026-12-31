@@ -2,26 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
 from rich.console import Group as Stack
 from rich.console import RenderableType
 from rich.text import Text
-from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Vertical
-from textual.screen import ModalScreen
 from textual.widgets import Static
-from textual.widgets.option_list import Option
 
 from cc_attic.facts import plural
 from cc_attic.files import clean
 from cc_attic.model import Kind
 from cc_attic.trash import Entry, Moved
 from cc_attic.tui.browser import Browser, Keys, Row
-from cc_attic.tui.look import Card, HeaderBar, ItemList, KeyBar, PickedBar
+from cc_attic.tui.look import Card, HeaderBar, KeyBar, PickedBar
 from cc_attic.words import day, days_left, size_text
 
 SOON = 7  # days
@@ -31,7 +26,6 @@ KEYS: Keys = [
     ("enter", "show the files in it", ("enter",)),
     ("x", "delete it now. It asks first", ("x",)),
     ("e", "empty the Trash. It asks first", ("e",)),
-    ("+", "keep it 30 days longer", ("plus",)),
     ("i", "all details", ("i",)),
     ("/", "search in the Trash", ("slash",)),
     ("?", "this help", ("question_mark",)),
@@ -58,7 +52,6 @@ class TrashScreen(Browser[None]):
         Binding("r", "restore", show=False),
         Binding("x", "delete", show=False),
         Binding("e", "empty", show=False),
-        Binding("plus", "more_time", show=False),
         Binding("z", "back", show=False),
     ]
 
@@ -99,11 +92,11 @@ class TrashScreen(Browser[None]):
         """How long it stays, and whether that needs attention."""
         if entry.state == "deleting":
             return "partly deleted", True
-        if entry.expires is None or not self.app.store.settings["trash_days"]:
+        if entry.expires is None or (entry.action is not None and not self.app.store.settings["trash_days"]):
             return "stays", False
         days = days_left(entry.expires, self.app.now())
         if days <= 0:
-            return "expired, asks" if entry.only_copy else "expired", True
+            return "any day now" if entry.action is None else "expired", True
         return f"{plural(days, 'day')} left", days <= SOON
 
     def _from(self, entry: Entry) -> str:
@@ -139,8 +132,10 @@ class TrashScreen(Browser[None]):
     # around the list
 
     def show_around(self) -> None:
-        p, days = self.palette, self.app.store.settings["trash_days"]
-        when = f"deleted {days} days after they were moved" if days else "never deleted by itself"
+        p, bin = self.palette, self.app.mover.trash.bin
+        when = (
+            f"your Mac deletes files after {bin.days} days" if bin.days else f"files stay until {bin.name} is emptied"
+        )
         self.query_one(HeaderBar).title(p, "Trash", Text(f"{when} ", p.dim) if self.app.size.width >= 84 else None)
         size = sum(e.size for e in self.entries)
         say = Text.assemble((f"{plural(len(self.entries), 'thing')}, {size_text(size)}", f"bold {p.fg}"))
@@ -150,7 +145,7 @@ class TrashScreen(Browser[None]):
 
     def show_bars(self) -> None:
         self.query_one(PickedBar).display = False
-        keys = [("↑↓", "move"), ("r", "restore"), ("x", "delete now"), ("e", "empty"), ("+", "30 more days")]
+        keys = [("↑↓", "move"), ("r", "restore"), ("x", "delete now"), ("e", "empty")]
         self.query_one(KeyBar).show(self.palette, [*keys, ("enter", "files"), ("?", "all keys"), ("esc", "back")])
 
     def details(self) -> RenderableType:
@@ -163,7 +158,11 @@ class TrashScreen(Browser[None]):
         parts.append(Text(f"\nMoved here {day(entry.removed, self.app.now())}", p.fg))
         parts.append(Text(self._left(entry)[0].capitalize(), p.fg))
         if entry.only_copy:
-            parts.append(Text("\n! This may be the only copy. It's never deleted without asking you.", p.risk))
+            asks = " Your Mac doesn't ask before it deletes it." if entry.expires and entry.action is None else ""
+            parts.append(Text(f"\n! This may be the only copy.{asks}", p.risk))
+        if entry.kept:
+            place = self.app.mover.trash.bin.name
+            parts.append(Text(f"\ncc-attic keeps this one itself, not {place}. You decide when it goes.", p.fg))
         if entry.kind in WHAT:
             parts.append(Text(f"\n{WHAT[Kind(entry.kind)]}", p.fg))
         if entry.items:
@@ -203,12 +202,8 @@ class TrashScreen(Browser[None]):
     def action_empty(self) -> None:
         if self.app.mover.allowed() and self.entries:
             many = f"all {len(self.entries)} things" if len(self.entries) > 1 else self.entries[0].title
-            self.app.mover.ask_delete(self.entries, f"Delete {many} for good?", self.after_moving)
-
-    def action_more_time(self) -> None:
-        row = self.here
-        if self.app.mover.allowed() and row and row.entry:
-            self.app.mover.extend(row.entry, self.after_moving)
+            rest = f"Everything else in {self.app.mover.trash.bin.name} stays."
+            self.app.mover.ask_delete(self.entries, f"Delete {many} for good?", self.after_moving, rest)
 
     def action_back(self) -> None:
         if self.searching:
@@ -223,82 +218,3 @@ WHAT_IT_WAS = {
     "output": "a folder that a tool wrote", "setup": "part of a project's setup", "several": "several things",
     "job": "a background job",
 }  # fmt: skip
-
-
-# what expired and may be the only copy
-
-LATER, KEEP, RESTORE, DELETE = "later", "keep", "restore", "delete"
-ANSWERS = {LATER: "decide later", KEEP: "keep 30 more days", RESTORE: "restore", DELETE: "delete for good"}
-
-
-class ExpiredDialog(ModalScreen[dict[str, str]]):
-    """Asks what to do with each possible only copy that has expired. Until the user says otherwise, it stays."""
-
-    BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("escape", "later"),
-        Binding("left", "change(-1)", priority=True),
-        Binding("right,space", "change(1)", priority=True),
-        Binding("enter", "decide", priority=True),
-    ]
-
-    def __init__(self, entries: Sequence[Entry], card: Callable[[Entry], tuple[Text, Text]]) -> None:
-        super().__init__()
-        self.entries, self._card = entries, card
-        self.answers = {e.id: LATER for e in entries}
-
-    def compose(self) -> ComposeResult:
-        with Vertical(classes="box wide"):
-            yield Static(id="expired-title")
-            yield ItemList()
-            yield Static("←→ change the answer   enter done   esc decide later", classes="gap hint")
-
-    @property
-    def list(self) -> ItemList:
-        return self.query_one(ItemList)
-
-    def on_mount(self) -> None:
-        self.list.focus()
-        self.redraw()
-
-    def redraw(self) -> None:
-        p, at = self.app.current_theme.variables, self.list.highlighted or 0
-        one = len(self.entries) == 1
-        title = f"{plural(len(self.entries), 'thing')} in the Trash {'has' if one else 'have'} expired\n"
-        about = f"{'It' if one else 'Each'} may be the only copy, so nothing is deleted until you say so."
-        if not all(e.only_copy for e in self.entries):
-            some = "Some may be the only copy. " if any(e.only_copy for e in self.entries) else ""
-            about = f"{some}You haven't used Claude Code since then, so the clock may be wrong. You decide."
-        self.query_one("#expired-title", Static).update(
-            Text.assemble((title, f"bold {p['attic-fg']}"), (about, p["attic-dim"]))
-        )
-        options = []
-        for entry in self.entries:
-            answer = self.answers[entry.id]
-            colour = {LATER: p["attic-dim"], DELETE: p["attic-risk"]}.get(answer, p["attic-accent"])
-            name, more = self._card(entry)
-            options.append(
-                Option(Card([(name, Text(f"‹ {ANSWERS[answer]} ›", f"bold {colour}")), (more, Text())]), id=entry.id)
-            )
-        self.list.styles.max_height = max(4, self.app.size.height * 9 // 10 - 8)
-        self.list.set_options(options)
-        self.list.highlighted = min(at, len(self.entries) - 1)
-
-    def on_resize(self) -> None:
-        if self.is_mounted:
-            self.redraw()
-
-    def action_change(self, step: int) -> None:
-        at = self.list.highlighted
-        if at is not None:
-            entry, answers = self.entries[at], [*ANSWERS]
-            self.answers[entry.id] = answers[(answers.index(self.answers[entry.id]) + step) % len(answers)]
-            self.redraw()
-
-    def on_option_list_option_selected(self) -> None:  # a click
-        self.action_change(1)
-
-    def action_decide(self) -> None:
-        self.dismiss(self.answers)
-
-    def action_later(self) -> None:
-        self.dismiss({})

@@ -88,6 +88,12 @@ def _origin(source: dict[str, Any]) -> str:
     return str(source.get("path") or "")
 
 
+def saved_data(env: Env, plugin_id: str) -> list[Path]:
+    """What goes along with the last install of a plugin, since all of them share it. May raise Unreadable."""
+    data = env.claude_dir / "plugins/data" / re.sub(r"[^A-Za-z0-9_-]", "-", plugin_id)
+    return [data] if len(installed(env).get(plugin_id, [])) == 1 and data.is_dir() else []
+
+
 class PluginOps:
     def __init__(self, env: Env, cli: ClaudeCli, trash: Trash, store: Store) -> None:
         self.env, self.cli, self.trash, self.store = env, cli, trash, store
@@ -188,8 +194,6 @@ class PluginOps:
         row = self._install(plugin_id, item.scope, project)
         if row is None:
             raise Refused("it is no longer installed")
-        data = self.env.claude_dir / "plugins/data" / re.sub(r"[^A-Za-z0-9_-]", "-", plugin_id)
-        last = len(installed(self.env)[plugin_id]) == 1  # all installs share one folder of saved data
         action = {
             "do": "plugin", "id": plugin_id, "scope": str(item.scope), "project": str(project) if project else None,
             "version": str(row.get("version") or ""), "on": is_on(self.env, plugin_id, project),
@@ -197,7 +201,7 @@ class PluginOps:
         name = clean(plugin_id.partition("@")[0], 60)
         return self._take(
             f"{name} in {clean(project.name, 60)}" if project else name, Kind.PLUGIN,
-            [data] if last and data.is_dir() else [], action,
+            saved_data(self.env, plugin_id), action,
             "plugin", "uninstall", plugin_id, "--scope", str(item.scope), "--keep-data",
         )  # fmt: skip
 
@@ -250,7 +254,7 @@ class PluginOps:
             raise Refused(f"its project folder {self.env.short(project)} is missing")
         try:
             if self._recorded(action) is not None:
-                if not entry.items:
+                if not entry.items and not entry.gone:
                     return f"{entry.title} is already there. Nothing was changed"
                 return ". ".join([f"{entry.title} is already there", *self._data_back(entry)])
         except Unreadable as error:
@@ -292,8 +296,9 @@ class PluginOps:
 
     def _data_back(self, entry: Entry, forget: bool = True) -> list[str]:
         """Puts a plugin's saved data back, and says where it is when that isn't its old place."""
+        lost = [f"Its saved data was no longer in {self.trash.bin.name}"] if entry.gone else []
         if not entry.items:
-            return []
+            return lost
         for item in entry.items:
             try:
                 item.src.rmdir()  # an empty one that came with the install would be in the way
@@ -439,7 +444,8 @@ class PluginOps:
                     said.append(self._finish(self.trash.finish(entry.id)))
                 elif there:
                     self.trash.cancel(entry.id)
-                    said.append(f"{entry.title} stays, because removing it was interrupted")
+                    lost = f". Its saved data was no longer in {self.trash.bin.name}" if entry.lost else ""
+                    said.append(f"{entry.title} stays, because removing it was interrupted{lost}")
                 else:
                     self.trash.finish(entry.id)
                     said.append(f"{entry.title} is in the Trash. Something was interrupted while it moved")

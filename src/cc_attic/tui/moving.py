@@ -15,12 +15,12 @@ from cc_attic.inventory import Inventory
 from cc_attic.model import Item
 from cc_attic.outcome import Outcome
 from cc_attic.plugin_ops import PluginOps
-from cc_attic.removal import Looked, check, move_all
+from cc_attic.removal import Check, Looked, check, move_all
 from cc_attic.store import Store
 from cc_attic.trash import Entry, Refused, Trash
 from cc_attic.tui.confirm import AskDialog, ConfirmDialog
 from cc_attic.tui.dialogs import TextDialog
-from cc_attic.tui.trash_screen import DELETE, KEEP, RESTORE, SOON, ExpiredDialog
+from cc_attic.tui.trash_screen import SOON
 from cc_attic.words import days_left, size_text
 
 if TYPE_CHECKING:
@@ -88,15 +88,39 @@ class Mover:
             return
         ids, looked = {i.id for i in items}, Looked(self.app.env, inv)
 
+        def go(chosen: list[Item], agreed: set[str], yes: bool | None) -> None:
+            if yes and self.allowed():
+                self.start("moving", partial(self._move, chosen, inv, agreed, done))
+
         def decided(chosen: list[Item] | None) -> None:
-            if chosen and self.allowed():
-                self.start("moving", partial(self._move, chosen, inv, done))
+            if not chosen:
+                return
+            if copies := [c for c in dialog.going() if c.only_copy]:
+                self._ask_about_copies(copies, partial(go, chosen, {c.item.id for c in copies}))
+            else:
+                go(chosen, set(), True)
 
         look = partial(check, inv=inv, env=self.app.env, store=self.store, together=ids, looked=looked)
-        self.app.push_screen(ConfirmDialog(items, look, self.store.settings["trash_days"]), decided)
+        dialog = ConfirmDialog(items, look, self.trash)
+        self.app.push_screen(dialog, decided)
 
-    def _move(self, chosen: list[Item], inv: Inventory, done: Done) -> None:
-        outcomes = move_all(chosen, inv, self.app.env, self.store, self.trash, self.ops)
+    def _ask_about_copies(self, copies: Sequence[Check], go: Callable[[bool | None], None]) -> None:
+        """The computer won't ask before it deletes them, so this has to be clear before they go."""
+        them, bin = "it" if len(copies) == 1 else "them", self.trash.bin
+        lines = []
+        for c in copies[:10]:
+            chats = f", with its {plural(c.chats, 'chat')}" if c.chats else ""
+            lines.append(f"  {clean(full_name(c.item)).replace('  ', ' ')}{chats}: {', '.join(c.only_copy)}")
+        lines += [f"  and {len(copies) - 10} more"] if len(copies) > 10 else []
+        if bin.days:
+            lines += ["", f"Your Mac deletes {them} after {bin.days} days and doesn't ask again."]
+        else:
+            lines += ["", f"Emptying {bin.name} deletes {them}, and that doesn't ask again."]
+        title = "This may be the only copy" if len(copies) == 1 else f"These {len(copies)} may be the only copy"
+        self.app.push_screen(AskDialog(title, lines, "Move to Trash"), go)
+
+    def _move(self, chosen: list[Item], inv: Inventory, agreed: set[str], done: Done) -> None:
+        outcomes = move_all(chosen, inv, self.app.env, self.store, self.trash, self.ops, agreed)
         self.app.call_from_thread(self._moved, outcomes, done)
 
     def _moved(self, outcomes: list[Outcome], done: Done) -> None:
@@ -131,68 +155,29 @@ class Mover:
             self.app.call_from_thread(partial(self.app.notify, text, title="From last time", markup=False, timeout=12))
 
     def expire(self) -> None:
-        """When the app opens: deletes what has expired, and asks about what may be an only copy."""
+        """When the app opens: says what goes soon, and forgets the settings that were kept long enough."""
         if self.app.read_only:
             return
-        now, ask = self.trash.due()
         soon = [e for e in self.trash.entries() if e.expires and 0 < days_left(e.expires, self.app.now()) <= SOON]
-        if soon and self.store.settings["trash_days"]:
+        if soon:
             verb = "is" if len(soon) == 1 else "are"
             self.app.notify(
                 "Press z to look.", title=f"{plural(len(soon), 'thing')} in the Trash {verb} deleted within {SOON} days"
             )
-        if now:
-            self.start("deleting what expired", partial(self._delete, now, lambda: None, "expired thing"))
-        if ask:
-            self.app.push_screen(ExpiredDialog(ask, self._about), lambda answers: self._answered(ask, answers or {}))
-
-    def _about(self, entry: Entry) -> tuple[Text, Text]:
-        p = self.app.palette
-        where = self.app.env.short(entry.items[0].src) if entry.items else ""
-        size = f"  {size_text(entry.size)}"
-        return Text.assemble((clean(entry.title), f"bold {p.fg}"), (size, p.dim)), Text(clean(where), p.dim)
-
-    def _answered(self, asked: Sequence[Entry], answers: dict[str, str]) -> None:
-        def chosen(answer: str) -> list[Entry]:
-            return [e for e in asked if answers.get(e.id) == answer]
-
-        def then_delete() -> None:
-            if delete := chosen(DELETE):
-                many = delete[0].title if len(delete) == 1 else f"{len(delete)} things"
-                self.ask_delete(delete, f"Delete {many} for good?", lambda: None)
-
-        def work() -> None:
-            for entry in chosen(KEEP):
-                self._try(partial(self.trash.extend, entry.id), entry)
-            back = [e for e in chosen(RESTORE) if self._try(partial(self.put_back, e), e)]
-            if back:
-                self._say(f"{plural(len(back), 'thing')} restored", ", ".join(e.title for e in back[:3]))
-                self.app.call_from_thread(self.app.look_again)
-
-        if chosen(KEEP) or chosen(RESTORE):
-            self.start("sorting the Trash", work, then_delete)
-        else:
-            then_delete()
+        if over := self.trash.due():
+            self.start("deleting what expired", partial(self._delete, over, lambda: None, "expired thing"))
 
     def _say(self, title: str, text: str, problem: bool = False) -> None:
         """Shows a message, from another thread."""
         severity: SeverityLevel = "warning" if problem else "information"
         self.app.call_from_thread(partial(self.app.notify, text, title=title, severity=severity, markup=False))
 
-    def _try(self, what: Callable[[], object], entry: Entry) -> bool:
-        try:
-            what()
-        except Refused as error:
-            self._say(f"{entry.title} is still in the Trash", str(error), problem=True)
-            return False
-        return True
-
     def restore(self, entry: Entry, stored: Sequence[str] | None, done: Done) -> None:
         def work() -> None:
             try:
                 said = self.put_back(entry, stored)
             except Refused as error:
-                self._say(f"{entry.title} is still in the Trash", str(error), problem=True)
+                self._say(f"Couldn't restore {entry.title}", str(error), problem=True)
             else:
                 names = [i.src.name for i in entry.items if stored is not None and i.stored in stored]
                 self._say(f"{clean(names[0]) if names else entry.title} is back", said)
@@ -200,19 +185,11 @@ class Mover:
 
         self.start("putting it back", work, done)
 
-    def extend(self, entry: Entry, done: Done) -> None:
-        def work() -> None:
-            if self._try(partial(self.trash.extend, entry.id), entry):
-                text = "It stays until you delete it." if entry.expires is None else "It stays 30 days longer."
-                self._say(entry.title, text)
-
-        self.start("adding time", work, done)
-
-    def ask_delete(self, entries: Sequence[Entry], title: str, done: Done) -> None:
+    def ask_delete(self, entries: Sequence[Entry], title: str, done: Done, more: str = "") -> None:
         """Deleting an only copy takes more than a key: the user types the word."""
         copies = [e.title for e in entries if e.only_copy]
         size = size_text(sum(e.size for e in entries))
-        lines = [f"This frees {size} and can't be undone."]
+        lines = [f"This frees {size} and can't be undone.", *([more] if more else [])]
         if copies:
             lines += ["", "These may be the only copy:" if len(copies) > 1 else "This may be the only copy:"]
             lines += [f"  {clean(name)}" for name in copies[:10]]
@@ -231,9 +208,9 @@ class Mover:
                 freed += self.trash.delete(entry.id)
                 count += 1
             except Refused as error:
-                self._say(f"{entry.title} is still in the Trash", str(error), problem=True)
+                self._say(f"Couldn't delete {entry.title}", str(error), problem=True)
         if count:
-            self._say(f"Deleted {plural(count, what)}", f"Freed {size_text(freed)}.")
+            self._say(f"Deleted {plural(count, what)}", f"Freed {size_text(freed)}." if freed else "")
         self.app.call_from_thread(done)
 
     # putting back
@@ -251,10 +228,12 @@ class Mover:
         """Restores one entry, or some of its files, and says anything the user should know. Raises Refused."""
         if entry.action:
             return self.ops.restore(entry)
-        wanted = [i.src for i in entry.items if stored is None or i.stored in stored]
-        back = self.trash.restore(entry.id, stored)
-        other = [new for new, old in zip(back, wanted, strict=True) if new != old]
-        return "".join(f"{clean(p.name)} was put next to what is there now. " for p in other)
+        entry = self.trash.get(entry.id)  # some of it may have been deleted since the list was made
+        back, places = self.trash.restore(entry.id, stored), {i.src for i in entry.items}
+        said = "".join(f"{clean(p.name)} was put next to what is there now. " for p in back if p not in places)
+        if entry.gone and (stored is None or len(back) == len(entry.items)):  # nothing is left, so this is the end
+            said += f"{self.trash.no_longer(entry.gone)}."
+        return said
 
     def _undo(self, entries: list[Entry], done: Done) -> None:
         said, failed = [], []
@@ -269,7 +248,7 @@ class Mover:
         if count:
             self.app.notify(" ".join(s for s in said if s), title=f"Put {plural(count, 'thing')} back", markup=False)
         for text in failed:
-            self.app.notify(text, title="Still in the Trash", severity="warning", markup=False)
+            self.app.notify(text, title="Couldn't restore it", severity="warning", markup=False)
         self.app.look_again()
         done()
 

@@ -43,8 +43,9 @@ async def test_one_of_each_kind_goes_and_comes_back(full_home):
         await ready(pilot)
         assert isinstance(pilot.app.screen, ConfirmDialog) and "Move 5 things to the Trash?" in on_screen(pilot)
         assert SECRET not in on_screen(pilot)
-        await pilot.press("right", "enter")
-        await ready(pilot)
+        for _ in range(2):  # the second question is about what may be the only copy
+            await pilot.press("right", "enter")
+            await ready(pilot)
         assert "Moved 5 things to the Trash" in said(pilot)
     assert not document.path.exists() and not (home.claude / "skills/old-helper").exists()
     assert state(home)[1] < before[1] and "web" not in state(home)[2]["mcpServers"]
