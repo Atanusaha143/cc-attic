@@ -46,8 +46,9 @@ KEYS: Keys = [
 ]
 ABOUT = {
     "chats": "Your chats with Claude in this project. Their subagents' chats and file history belong to them.",
-    "specs": "Markdown files in folders called specs or plans, and in docs/superpowers.",
+    "specs": "Markdown files in folders for specs, plans or designs, or named like one.",
     "docs": "Other Markdown files that Claude made here, according to the chats.",
+    "other": "Markdown files that git doesn't have. They may be your own notes, so they are never suggested.",
     "output": "Folders that tools wrote. Only those marked so can be made again.",
     "setup": "Skills, agents, commands and rules of this project. Its settings are never removed.",
     "memory": "What Claude remembers about this project. It's never removed.",

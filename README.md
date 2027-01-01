@@ -77,7 +77,8 @@ When you are done, `rm -r ~/attic-demo` removes it.
 | **Projects** | the ones you used with Claude Code, with the chats, specs, plans and tool output inside them |
 | **Claude Code's own data** | old versions, pasted text, background jobs, and chats of projects that are gone |
 
-You don't have to remove a whole project. Open it, and pick single files:
+You don't have to remove a whole project. Open it with <kbd>enter</kbd>, and pick single files. It lists specs, plans
+and designs, documents that Claude wrote, and every other Markdown file that git doesn't have:
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="assets/project-light.png">

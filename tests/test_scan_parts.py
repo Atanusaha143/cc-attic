@@ -1,5 +1,6 @@
 import os
 
+from cc_attic.inventory import Inventory, look_inside
 from cc_attic.model import Kind
 from cc_attic.scan.parts import chat_paths, project_parts
 from cc_attic.scan.projects import encode, scan_projects
@@ -26,10 +27,49 @@ def test_groups(home):
     )  # fmt: skip
     home.session(p, creates=[p / "notes/idea.md", p / "plans/two.md", p / "gone.md", p / "code.py"])
     g = parts(home, p)
-    assert list(g) == ["chats", "specs", "docs", "output", "setup", "memory"]
+    assert list(g) == ["chats", "specs", "docs", "other", "output", "setup", "memory"]
     assert names(g["specs"]) == {"one.md", "two.md", "three.md"} and names(g["docs"]) == {"idea.md"}
+    assert names(g["other"]) == {"mine.md"}  # not README.md, which is in git
     assert names(g["output"]) == {"graphify-out"} and names(g["setup"]) == {"s"}
     assert g["output"].items[0].labels == ["can be rebuilt"]
+
+
+def test_specs_are_found_under_the_names_people_use(home):
+    p = home.repo(
+        "w/a", files={"changes/one/design.md": "x", "specs/kept.md": "x"}
+    )  # hundreds of these in some projects
+    home.write(
+        p, "docs/spec/a.md", "design/b.md", "docs/prd/c.md", "rfcs/d.md", "docs/adr/e.md", "tasks/f.md", "PLAN.md",
+        "docs/feature-spec.md", "docs/guide.md",
+    )  # fmt: skip
+    home.session(p)
+    g = parts(home, p)
+    found = {"a.md", "b.md", "c.md", "d.md", "e.md", "f.md", "PLAN.md", "feature-spec.md"}
+    assert names(g["specs"]) == found | {"kept.md"}  # what git has is only listed from the best known folders
+    assert names(g["other"]) == {"guide.md"}
+
+
+def test_other_files_are_shown_without_any_chat_but_never_suggested(home):
+    p = home.repo("w/a", files={"docs/in-git.md": "x"})
+    old = home.write_file("w/a/docs/old-notes.md", "# Notes")
+    home.write(p, ".pytest_cache/README.md", "CLAUDE.md")
+    set_mtime(old, NOW - 400 * DAY)
+    set_mtime(home.write_file("w/a/specs/old-spec.md"), NOW - 400 * DAY)
+    home.session(p)
+    usage = scan_usage(home.env)
+    project = next(i for i in scan_projects(home.env, usage, DEFAULTS) if i.path == p)
+    inv = Inventory([project], usage, [], NOW, dict(DEFAULTS))
+    g = {g.key: g for g in look_inside(inv, home.env, project, Store(home.env))}
+    (note,), (spec,) = g["other"].items, g["specs"].items
+    assert (note.name, note.suggested, note.lock) == ("old-notes.md", False, None) and spec.suggested
+    assert note.reason == "can't tell whether Claude made it"
+
+
+def test_a_folder_without_git_shows_its_files(home):
+    p = home.at("w/plain")
+    home.write(p, "notes.md", "docs/idea.md")
+    home.session(p)
+    assert names(parts(home, p)["other"]) == {"notes.md", "idea.md"}
 
 
 def test_documents_have_a_title_a_date_and_a_size(home):

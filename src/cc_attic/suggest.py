@@ -130,6 +130,8 @@ def _project(item: Item, records: int | None, settings: Mapping[str, Any], now: 
 
 
 def _document(item: Item, records: int | None, settings: Mapping[str, Any], now: datetime) -> Verdict:
+    if item.extra.get("unknown"):
+        return False, "can't tell whether Claude made it"
     last = _days(item.use.last if item.use else item.added, now)
     if last is None or last < settings["doc_days"] or item.name.lower() in _NEEDED:
         return False, ""

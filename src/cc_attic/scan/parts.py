@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,11 +51,25 @@ def _walk(project: Path) -> Iterator[tuple[Path, bool]]:
         yield from ((here / f, False) for f in sorted(files) if f.lower().endswith(".md"))
 
 
-def _is_spec(inside: Path) -> bool:
-    folders = inside.parts[:-1]
-    return any(f in ("specs", "plans", ".superpowers") for f in folders) or ("docs", "superpowers") in zip(
-        folders, folders[1:], strict=False
-    )
+_SPEC_WORDS = frozenset(
+    "spec specs plan plans design designs prd prds rfc rfcs adr adrs proposal proposals tasks".split()
+)
+
+
+def _is_spec(inside: Path, in_git: bool) -> bool:
+    """In a folder for specs or plans, or named like one. What git has only counts in the best known folders:
+    it can't be removed anyway, and some projects keep hundreds of files called design.md."""
+    folders = [f.lower() for f in inside.parts[:-1]]
+    if any(f in ("specs", "plans", ".superpowers") for f in folders):
+        return True
+    if ("docs", "superpowers") in zip(folders, folders[1:], strict=False):
+        return True
+    words = {*folders, *re.split(r"[-_. ]+", inside.stem.lower())}
+    return not in_git and bool(_SPEC_WORDS & words)
+
+
+def _hidden(inside: Path) -> bool:
+    return any(part.startswith(".") for part in inside.parts)
 
 
 def _created_by_claude(usage: Usage, project: Path) -> set[Path]:
@@ -78,7 +93,7 @@ def _chat(env: Env, session: Session, live: set[str]) -> Item:
     )
 
 
-def _document(path: Path, lock: str | None, usage: Usage) -> Item:
+def _document(path: Path, lock: str | None, usage: Usage, unknown: bool = False) -> Item:
     item = Item(
         id=f"doc:{path}",
         kind=Kind.DOC,
@@ -88,6 +103,7 @@ def _document(path: Path, lock: str | None, usage: Usage) -> Item:
         added=modified(path),
         what=heading(read_text(path, 20_000)),
         lock=lock,
+        extra={"unknown": True} if unknown else {},
     )
     document_signs(item, usage)
     return item
@@ -140,11 +156,15 @@ def _files(usage: Usage, root: Path, owned: Owned) -> list[Group]:
     """Documents and tool output, which can get old while the project is still in use."""
     found = list(_walk(root))
     documents = [p for p, is_folder in found if not is_folder and p.name not in _RULES]
-    specs = {p for p in documents if _is_spec(p.relative_to(root))}
+    locks = {p: owned.lock(p) for p in documents}
+    specs = {p for p in documents if _is_spec(p.relative_to(root), bool(locks[p]))}
     created = _created_by_claude(usage, root) - specs
+    # the rest may be the user's own notes: only what git doesn't have, and never suggested
+    rest = [p for p in documents if p not in specs | created and not locks[p] and not _hidden(p.relative_to(root))]
     return [
-        Group("specs", "Specs and plans", [_document(p, owned.lock(p), usage) for p in documents if p in specs]),
-        Group("docs", "Other docs by Claude", [_document(p, owned.lock(p), usage) for p in documents if p in created]),
+        Group("specs", "Specs and plans", [_document(p, locks[p], usage) for p in documents if p in specs]),
+        Group("docs", "Other docs by Claude", [_document(p, locks[p], usage) for p in documents if p in created]),
+        Group("other", "Other Markdown files", [_document(p, None, usage, unknown=True) for p in rest]),
         Group("output", "Tool output", [_output(p, owned.lock(p)) for p, is_folder in found if is_folder]),
     ]
 
