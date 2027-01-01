@@ -7,6 +7,7 @@ from itertools import groupby
 from typing import Any
 
 from cc_attic.env import Env
+from cc_attic.facts import plural
 from cc_attic.files import clean
 from cc_attic.inventory import HAS_USE, Inventory
 from cc_attic.model import Item, Kind, Scope
@@ -97,7 +98,8 @@ def render(inv: Inventory, env: Env, *, as_json: bool, kind: str | None, suggest
     if as_json:
         return json.dumps([_row(i, include_prompts) for i in items], indent=2)
     kinds, scopes = list(KINDS), list(SCOPES)
-    out = [f"{len(items)} items, {sum(i.suggested for i in items)} suggested (marked *)" if items else "Nothing found"]
+    suggestions = sum(i.suggested for i in items)
+    out = [f"{plural(len(items), 'item')}, {suggestions} suggested (marked *)" if items else "Nothing found"]
     if inv.usage.since:
         out[0] += f". Records of use go back to {day(inv.usage.since, inv.now)}"
     # sorted() keeps the order inside each group: suggested first, then the largest

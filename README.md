@@ -33,14 +33,21 @@ Then you pick, and it goes to your computer's own Trash. Changed your mind? Pres
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/), on macOS or Linux.
+On macOS or Linux, with [Homebrew](https://brew.sh):
+
+```sh
+brew install Atanusaha143/tap/cc-attic
+cca
+```
+
+Or with [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```sh
 uv tool install git+https://github.com/Atanusaha143/cc-attic
 cca
 ```
 
-`cca` is short for `cc-attic`. Update it with `uv tool upgrade cc-attic`.
+`cca` is short for `cc-attic`. Update it with `brew upgrade cc-attic` or `uv tool upgrade cc-attic`.
 
 <details>
 <summary><b>Try it first with made-up data</b></summary>

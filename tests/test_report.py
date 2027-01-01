@@ -63,6 +63,13 @@ def test_report_changes_nothing(full_home, run):
     assert snapshot(full_home.root) == before
 
 
+def test_one_thing_is_one_item(home, run):
+    home.skill("x", "Does things")
+    assert run(home).startswith("1 item, ")
+    home.skill("y", "Does things")
+    assert run(home).startswith("2 items, ")
+
+
 def test_empty_home(home, run):
     assert "Nothing found" in run(home) and json.loads(run(home, "--json")) == []
 
