@@ -74,6 +74,17 @@ async def test_a_single_file_can_be_unpicked(shop):
         assert picked(screen) == {"new.md"}
 
 
+async def test_a_group_counts_each_file_that_is_picked(shop):
+    async with opened(shop) as pilot:
+        await enter(pilot)
+        await go_to(pilot, "Specs and plans")
+        await pilot.press("enter")
+        for count, name in enumerate(("new.md", "other.md"), 1):
+            await go_to(pilot, name)
+            await pilot.press("space")
+            assert f"{count} picked" in list_text(pilot)
+
+
 async def test_kept_and_locked_files_say_why(shop):
     async with opened(shop) as pilot:
         screen = await enter(pilot)

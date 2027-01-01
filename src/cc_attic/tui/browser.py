@@ -203,9 +203,9 @@ class Browser(Screen[Result]):
         self.show_around()
 
     def show_marks(self) -> None:
-        """Draws only the rows whose mark changed."""
+        """Draws only the rows whose mark changed, and those that may say how many are picked in them."""
         for index, row in enumerate(self.rows):
-            if (mark := self.mark(row)) != self._marks[index]:
+            if (mark := self.mark(row)) != self._marks[index] or mark == PARTLY:
                 self._marks[index] = mark
                 self.list.replace_option_prompt_at_index(index, self.card(row))
         self.show_bars()
