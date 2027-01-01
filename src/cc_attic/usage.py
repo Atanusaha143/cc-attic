@@ -16,11 +16,11 @@ from typing import Any
 from cc_attic.env import Env
 from cc_attic.files import Unreadable, clean, parse_time, read_dict, read_jsonl, read_text, walk
 from cc_attic.model import Use
-from cc_attic.shell import Terminal, paths, programs, read_terminal
+from cc_attic.shell import Terminal, entered, paths, programs, read_terminal
 from cc_attic.store import write_private
 
 _CWD = re.compile(rb'"cwd":"((?:[^"\\]|\\.)*)"')
-_FORMAT = 3  # change it when a cached chat holds something else
+_FORMAT = 4  # change it when a cached chat holds something else
 
 
 @dataclass
@@ -48,6 +48,7 @@ class Usage:
     files: dict[str, datetime] = field(default_factory=dict)  # the same for all chats, set once projects are known
     programs: dict[str, datetime] = field(default_factory=dict)
     typed: dict[str, datetime] = field(default_factory=dict)  # commands such as /ship, without the /
+    counted_since: datetime | None = None  # Claude Code counted skills and commands at least from here on
     folders: dict[str, datetime] = field(default_factory=dict)  # where prompts were typed
     terminal: Terminal | None = None  # None when it must not be read
     errors: list[str] = field(default_factory=list)
@@ -134,6 +135,7 @@ def _note(session: Session, block: dict[str, Any], home: str, folder: str, when:
     seen = {os.path.normpath(os.path.join(folder, p)) for p in seen if p}
     if block.get("name") == "Bash" and isinstance(given.get("command"), str):
         seen |= paths(given["command"], home, folder)
+        seen |= {f"{place}/." for place in entered(given["command"], home, folder)}  # as if it opened a file in there
         session.programs |= dict.fromkeys(programs(given["command"]), when)
     session.files |= dict.fromkeys(seen, when)
 
@@ -320,11 +322,15 @@ def scan_usage(env: Env, terminal: bool = True) -> Usage:
     except Unreadable:
         usage.errors.append(f"couldn't read {env.short(env.claude_json)}")
         recorded = None
+    counted = []
     for name, row in recorded.items() if isinstance(recorded, dict) else ():
         if isinstance(row, dict) and isinstance(row.get("usageCount"), int):
             known = usage.skills.get(name, Use(0, None))
-            times = [t for t in (known.last, parse_time(row.get("lastUsedAt"))) if t]
+            last = parse_time(row.get("lastUsedAt"))
+            times = [t for t in (known.last, last) if t]
             usage.skills[name] = Use(max(known.count, row["usageCount"]), max(times, default=None))
+            counted += [last] if last else []
+    usage.counted_since = min(counted, default=None)
     return usage
 
 

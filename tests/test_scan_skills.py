@@ -229,3 +229,15 @@ def test_odd_settings_change_nothing(home, odd):
     home.skill("x", description="d" * 39)
     home.settings(skillOverrides=odd)
     assert states(home) == {("x", Scope.USER): ("", 10)}
+
+
+def test_skills_from_claude_ai_are_counted_under_their_own_prefix(home):
+    home.synced_skill("docs")
+    home.synced_skill("plain")
+    home.claude_json(
+        skillUsage={
+            "anthropic-skills:docs": {"usageCount": 6, "lastUsedAt": ms(NOW)},
+            "plain": {"usageCount": 1, "lastUsedAt": ms(NOW)},
+        }
+    )
+    assert {i.name: i.use.count for i in scan(home)} == {"docs": 6, "plain": 1}

@@ -66,19 +66,20 @@ def _plugin(item: Item, records: int | None, settings: Mapping[str, Any], now: d
         return False, ""
     if not leaves and not costly:
         return False, "can't tell, runs by itself" if hooks else "can't tell, it leaves no record of use"
+    where = "each" if item.scope in (Scope.LOCAL, Scope.PROJECT) else "every"
+    costs = f", {cost:,} tokens in {where} session" if cost else ""
     if leaves != "counter" and (records or 0) < settings["plugin_days"]:
-        return False, f"no use in the last {_plural(records or 0, 'day')} of records" if not uses else ""
+        found = f"{_plural(uses, 'use')}" if uses else "no use"
+        return False, f"{found} in the last {_plural(records or 0, 'day')} of records" + (costs if uses else "")
     if age is None or age < settings["plugin_days"]:
         return False, ""
-    where = "each" if item.scope in (Scope.LOCAL, Scope.PROJECT) else "every"
     if uses:
         reason = f"{_plural(uses, 'use')} in {window} days"
     elif last is not None:
         reason = f"last used {last} days ago"
     else:
         reason = "no use recorded" if leaves == "counter" else f"no use in {window} days"
-    reason += f", {cost:,} tokens in {where} session" if cost else ""
-    return True, reason + (". Its hook also runs by itself" if hooks else "")
+    return True, reason + costs + (". Its hook also runs by itself" if hooks else "")
 
 
 def _mcp(item: Item, records: int | None, settings: Mapping[str, Any], now: datetime) -> Verdict:

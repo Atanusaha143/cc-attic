@@ -138,12 +138,12 @@ def _project_facts(env: Env, projects: Sequence[Item], old: datetime) -> None:
             item.extra["output"] = [(path, changed) for path, changed in output if owned.lock(path) is None]
 
 
-def _remember(store: Store, items: Iterable[Item], now: datetime) -> None:
+def _remember(store: Store, items: Iterable[Item], since: datetime | None, now: datetime) -> None:
     """Claude Code forgets old chats. This app doesn't forget when something was last used."""
     for item in items:
         if item.kind in (*HAS_USE, Kind.PROJECT):
             seen = item.use.last if item.use else None
-            last = store.saw_use(item.id, seen if seen and seen <= now else None)
+            last = store.saw_use(item.id, seen if seen and seen <= now else None, since)
             if last and (seen is None or last > seen):
                 uses = item.use.count if item.use else 0
                 item.use = Use(uses if item.kind is Kind.PROJECT else max(1, uses), last)
@@ -213,7 +213,7 @@ def scan(env: Env, store: Store, now: datetime, say: Callable[[str], None] = lam
     for item in unsure:
         item.extra["unread"] = True
     _unique(everything)
-    _remember(store, everything, now)
+    _remember(store, everything, None if unsure else usage.since, now)
     for item in everything:
         for one in (item, *item.children):
             apply_marks(store, one)

@@ -41,7 +41,7 @@ def test_unkeep_works_for_a_moved_project_too(home):
 
 def test_last_use_never_goes_backwards(home):
     s = Store(home.env)
-    s.saw_use("mcp:user:-:x", NOW)
+    s.saw_use("mcp:user:-:x", NOW)  # what is remembered outlives the chats it came from
     assert s.saw_use("mcp:user:-:x", NOW - timedelta(days=9)) == NOW
     s.save_seen()
     assert Store(home.env).saw_use("mcp:user:-:x", None) == NOW

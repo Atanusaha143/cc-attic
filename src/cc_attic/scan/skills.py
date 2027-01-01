@@ -298,6 +298,7 @@ def scan_skills(env: Env, usage: Usage, projects: Sequence[Path]) -> list[Item]:
     synced = []
     for file in sorted((env.claude_dir / "skills/synced").glob("[!.]*/[!.]*/SKILL.md")):
         item = _item(Kind.SKILL, Scope.CLAUDE_AI, file.parent.name, file.parent, read_text(file), None, usage)
+        item.use = usage.skills.get(f"anthropic-skills:{file.parent.name}") or item.use
         item.lock = SYNCED
         synced.append(item)
     own = [item for project in projects if not is_worktree(project) for item in project_skills(env, project, usage)]

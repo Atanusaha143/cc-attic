@@ -115,7 +115,8 @@ def _parts_opened(usage: Usage, items: Iterable[Item]) -> dict[str, datetime]:
     for files in usage.looks:
         seen: dict[str, float] = {}
         for name, when in files.items():
-            if found := _home_of(name, places):
+            found = _home_of(name, places)
+            if found and (found != name or not os.path.isdir(name)):  # a list of its folder is not its use
                 seen[places[found]] = max(when, seen.get(places[found], 0))
         if len(seen) <= LOOKS_THROUGH:
             chats.append(seen)
@@ -137,18 +138,23 @@ def _count_members(items: Sequence[Item]) -> None:
 
 def _part_signs(item: Item, env: Env, usage: Usage, hooks: Hooks, opened: dict[str, datetime]) -> list[Sign]:
     signs = [Sign(_STARTED[item.kind], item.use.last if item.use else None)]
+    if item.extra.get("not_loaded"):
+        return []
     if item.kind is Kind.PLUGIN:
         typed = [when for name, when in usage.typed.items() if name.startswith(f"{item.name}:")]
         return signs + ([Sign("One of its commands typed", max(typed))] if typed else [])
     if item.kind is Kind.MCP:
         return signs
-    if item.name in usage.typed and item.kind is not Kind.AGENT:
-        signs.append(Sign(f"Typed as /{item.name}", usage.typed[item.name]))
+    typed = usage.typed.get(item.name) if item.kind is not Kind.AGENT else None
+    # Claude Code has commands of its own, and they can have the same name. Its counter knows which one it was.
+    if typed and (item.use or not usage.counted_since or typed < usage.counted_since):
+        signs.append(Sign(f"Typed as /{item.name}", typed))
     signs.append(Sign("Its files opened by Claude", opened.get(_place(item)), usage.since))
     if item.kind is Kind.SKILL:
         runs = list(hooks.get(f"skills/{item.name}", ())) if item.scope is Scope.USER else []
-        if env.has_program(item.name):
+        if env.says_enough(item.name):  # the program may be somewhere this terminal doesn't look
             runs += hooks.get(item.name, ())
+        if env.has_program(item.name):
             signs.append(Sign("Its program, run by Claude", usage.programs.get(item.name), usage.since))
             if usage.terminal and usage.terminal.since:
                 last = usage.terminal.programs.get(item.name)

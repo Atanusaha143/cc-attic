@@ -26,6 +26,7 @@ _WITH_SPACES = re.compile(r"([\"'])((?:~|\$HOME|\$\{HOME\})?/(?:(?! [/~$-])[^\"'
 _MARKDOWN = re.compile(r"(?<![\w./~}@+-])[\w.@+-][\w./@+-]*\.md\b")
 _SETUP = re.compile(r"(?<![\w./~}@+-])(?:[\w.@+-][\w./@+-]*/)?\.claude/[\w./@+-]+")
 _GOES = re.compile(r"(?:^|&&|;|\n)\s*(?:cd|pushd)\s+(?:--\s+)?(\"[^\"\n]+\"|'[^'\n]+'|[^\s;&|\"']+)")
+_NAMED = re.compile(r"(?:^|[\s;&|(])\w+=(\"[^\"\n]+\"|'[^'\n]+'|[^\s;&|\"']+)")
 _NOT_WORK = re.compile(r"/(?:dev|proc|sys|usr|bin|sbin|etc|opt|tmp|var|private|System|Library)(?:/|$)")
 _SPACE = "\x00"
 
@@ -55,14 +56,27 @@ def programs(command: str) -> set[str]:
     return {found[1] for found in _PROGRAM.finditer(_without_text(command[:_LONGEST]))}
 
 
+def _at_home(path: str, home: str) -> str:
+    return re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)", lambda _: home, path.replace(_SPACE, " "))
+
+
 def _full(path: str, home: str) -> str:
-    path = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)", lambda _: home, path.replace(_SPACE, " "))
-    return os.path.normpath(path.rstrip("/.:,") or "/")
+    return os.path.normpath(_at_home(path, home).rstrip("/.:,") or "/")
 
 
 def _targets(command: str) -> Iterator[str]:
     for found in _GOES.finditer(command.replace("\\ ", _SPACE)):
         yield found[1].strip("\"'").replace(_SPACE, " ")
+
+
+def entered(command: str, home: str, folder: str = "") -> set[str]:
+    """The folders it works in: where each `cd` goes, and those it gives a name, as in `S=~/tools; $S/run`."""
+    command = command[:_LONGEST]
+    found = {_at_home(m[1].strip("\"'"), home) for m in _NAMED.finditer(command)}
+    for target in _targets(command):
+        folder = os.path.join(folder, _at_home(target, home))
+        found.add(folder)
+    return {os.path.normpath(p) for p in found if p.startswith("/")}
 
 
 def paths(command: str, home: str, folder: str = "") -> set[str]:
@@ -74,7 +88,7 @@ def paths(command: str, home: str, folder: str = "") -> set[str]:
     text = _WITH_SPACES.sub(" ", text)
     found |= {_full(m[0], home) for m in _ABSOLUTE.finditer(text)}
     if first:
-        folder = os.path.join(folder, _full(first[1].strip("\"'"), home))
+        folder = os.path.join(folder, _at_home(first[1].strip("\"'"), home))
     if folder:
         named = [m[0] for look in (_MARKDOWN, _SETUP) for m in look.finditer(text)]
         found |= {os.path.normpath(os.path.join(folder, name)) for name in named}

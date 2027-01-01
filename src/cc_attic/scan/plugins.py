@@ -154,7 +154,7 @@ def _plugin(env: Env, plugin_id: str, rows: list[dict[str, Any]], usage: Usage, 
     installs = [_install(env, plugin_id, row, no_cli) for row in rows]
     name, _, market = plugin_id.partition("@")
     folder = next((i.path for i in installs if i.path.is_dir()), installs[0].path)
-    servers = plugin_servers(folder)
+    servers, listed = plugin_servers(folder), dict_or_empty(folder / ".claude-plugin/plugin.json")
     dates: list[datetime] = [i.added for i in installs if i.added]
     item = Item(
         id=f"plugin:{plugin_id}",
@@ -164,12 +164,12 @@ def _plugin(env: Env, plugin_id: str, rows: list[dict[str, Any]], usage: Usage, 
         source=clean(market),
         added=min(dates, default=None),
         use=plugin_use(name, usage),
-        what=clean(str(dict_or_empty(folder / ".claude-plugin/plugin.json").get("description") or "")),
+        what=clean(str(listed.get("description") or "")),
         children=installs,
         extra={
             "plugin_id": plugin_id,
             "version": installs[0].extra["version"],
-            "has_hooks": (folder / "hooks/hooks.json").exists(),
+            "has_hooks": bool(listed.get("hooks")) or (folder / "hooks/hooks.json").exists(),
             "servers": servers,
             "leaves": _leaves(folder, servers),
             "installs": len(installs),
@@ -214,7 +214,8 @@ def scan_plugins(env: Env, usage: Usage, cli: ClaudeCli) -> list[Item]:
     for row in cli.plugin_list():
         if row.get("scope") == "synced":
             name = row["id"].partition("@")[0]
-            folder = Path(row["installPath"]) if isinstance(row.get("installPath"), str) else None
+            place = row.get("installPath")
+            folder = Path(place) if isinstance(place, str) and place else None
             items.append(
                 Item(
                     id=f"plugin:claude.ai:{name}",
@@ -222,7 +223,7 @@ def scan_plugins(env: Env, usage: Usage, cli: ClaudeCli) -> list[Item]:
                     name=clean(name),
                     scope=Scope.CLAUDE_AI,
                     path=folder,
-                    use=plugin_use(name, usage),
+                    use=None if place == "" else plugin_use(name, usage),
                     what=clean(str(row.get("summary") or "")),
                     lock=SYNCED,
                     state="on" if row.get("enabled", True) else "off",
@@ -230,11 +231,15 @@ def scan_plugins(env: Env, usage: Usage, cli: ClaudeCli) -> list[Item]:
                         "plugin_id": row["id"],
                         "version": str(row.get("version") or ""),
                         "servers": plugin_servers(folder) if folder else [],
+                        "not_loaded": place == "",
                     },
                 )
             )
-    names = Counter(i.name for i in items)
+    names = Counter(i.name for i in items if not i.extra.get("not_loaded"))
     for item in items:
-        if names[item.name] > 1:
+        if item.extra.get("not_loaded"):
+            why = f", because your own {item.name} plugin is used instead" if names[item.name] else ""
+            item.labels.append(f"not loaded{why}")
+        elif names[item.name] > 1:
             item.labels.append(f"uses are counted together with the other {item.name}")
     return items + _marketplaces(env, rows, no_cli)

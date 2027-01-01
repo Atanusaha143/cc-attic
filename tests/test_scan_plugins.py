@@ -167,3 +167,28 @@ def test_servers_of_a_synced_plugin_are_known(home):
     home.write_file(folder / ".mcp.json", json.dumps({"mcpServers": {"browser": {"command": "x"}}}))
     home.plugin_list_extra([{"id": "w@synced", "scope": "synced", "installPath": str(folder)}])
     assert only(scan(home)).extra["servers"] == ["browser"]
+
+
+@pytest.mark.parametrize("hooks", ["./elsewhere/hooks.json", ["./a.json"], {"Stop": []}])
+def test_hooks_in_an_unusual_place_are_found(home, hooks):
+    folder = home.plugin("p@m", [("user", None)], skills=["s"])
+    home.write_file(folder / ".claude-plugin/plugin.json", json.dumps({"name": "p", "hooks": hooks}))
+    assert only(scan(home)).extra["has_hooks"]
+
+
+def test_a_synced_plugin_that_is_not_loaded_has_no_folder(home, monkeypatch):
+    here = home.at("here")
+    home.write_file(here / ".mcp.json", '{"mcpServers": {"mine": {"command": "x"}}}')
+    monkeypatch.chdir(here)
+    home.plugin("p@m", [("user", None)], skills=["s"])
+    home.claude_json(skillUsage={"p:s": {"usageCount": 2, "lastUsedAt": ms(NOW)}})
+    home.plugin_list_extra([{"id": "p@synced", "scope": "synced", "enabled": True, "installPath": ""}])
+    own, synced = scan(home)
+    assert (synced.path, synced.use, synced.extra["servers"]) == (None, None, [])
+    assert synced.labels == ["not loaded, because your own p plugin is used instead"]
+    assert own.labels == [] and own.use.count == 2
+
+
+def test_a_synced_plugin_without_a_folder_or_an_own_copy_only_says_that_it_is_not_loaded(home):
+    home.plugin_list_extra([{"id": "p@synced", "scope": "synced", "installPath": ""}])
+    assert only(scan(home)).labels == ["not loaded"]

@@ -1,6 +1,6 @@
 import pytest
 
-from cc_attic.shell import paths, programs, read_terminal
+from cc_attic.shell import entered, paths, programs, read_terminal
 from tests.fakehome import DAY, NOW
 
 HOME = "/Users/me"
@@ -53,6 +53,21 @@ def test_paths(command, found):
     assert paths(command, HOME, "/w/app") == found
 
 
+@pytest.mark.parametrize(
+    "command, found",
+    [
+        ("cd ~/a && ls && cd b", {"/Users/me/a", "/Users/me/a/b"}),
+        ("cd 'my work'; ls", {"/w/app/my work"}),
+        ("ls ~/a", set()),
+        ("cd ../other && ls", {"/w/other"}),
+        ('S="$HOME/my tools" && "$S/run"', {"/Users/me/my tools"}),
+        ("COLOR=red ls", set()),
+    ],
+)
+def test_where_a_command_goes(command, found):
+    assert entered(command, HOME, "/w/app") == found
+
+
 def test_a_command_that_tries_to_be_slow_is_quick():
     for nasty in ("cat <<E\n" * 3000, '"' * 20001, "a=" * 20000, "$(" * 20000, "/a" * 30000):
         programs(nasty), paths(nasty, HOME, "/w")
@@ -88,3 +103,7 @@ def test_fish_history(home):
 def test_no_terminal_history(home):
     found = read_terminal(home.env)
     assert (found.programs, found.files, found.went, found.since) == ({}, {}, {}, None)
+
+
+def test_a_step_up_is_followed():
+    assert paths("cd .. && cat docs/x.md", HOME, "/Users/me/w/app") == {"/Users/me/w/docs/x.md"}

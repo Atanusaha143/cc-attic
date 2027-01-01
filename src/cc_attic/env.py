@@ -81,9 +81,13 @@ class Env:
             trash_cmd=_MAC_TRASH if use_command else None,
         )
 
+    def says_enough(self, name: str) -> bool:
+        """Whether a command with this name can only mean one thing."""
+        return name.lower() not in _EVERYDAY
+
     def has_program(self, name: str) -> bool:
         """Whether a program with this name is installed, and its name says enough to know what was meant."""
-        return name.lower() not in _EVERYDAY and shutil.which(name, path=self.path) is not None
+        return self.says_enough(name) and shutil.which(name, path=self.path) is not None
 
     def short(self, path: Path) -> str:
         """The path as people write it, with ~ for the home folder."""

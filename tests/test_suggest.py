@@ -147,6 +147,9 @@ def test_wording():
     assert reason(skill(last=None)) == "no use recorded"
     assert reason(skill(last=95)) == "last used 95 days ago"
     assert reason(plugin(uses=2, tokens=8877, age=40)) == "2 uses in 33 days, 8,877 tokens in every session"
+    assert reason(plugin(uses=1, tokens=8877, age=40), 20) == (
+        "1 use in the last 20 days of records, 8,877 tokens in every session"
+    )
     assert reason(plugin(uses=0, tokens=2806, age=40, hooks=True)) == (
         "no use in 33 days, 2,806 tokens in every session. Its hook also runs by itself"
     )

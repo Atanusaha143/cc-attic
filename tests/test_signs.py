@@ -139,6 +139,88 @@ def test_typing_a_command_counts(home):
     assert signs(item)["Typed as /ship"] == 27
 
 
+def counted(home, **days_old):
+    """What Claude Code's own counter knows, with the days since the last use."""
+    rows = {n: {"usageCount": 1, "lastUsedAt": (NOW - d * DAY).timestamp() * 1000} for n, d in days_old.items()}
+    home.claude_json(skillUsage=rows)
+
+
+@pytest.mark.parametrize(
+    "counter, seen",
+    [
+        ({"other": 150}, None),  # the counter was there, and it was something else with that name
+        ({"other": 150, "ship": 27}, 27),
+        ({"other": 20}, 27),  # typed before the counter is known to have started
+        ({}, 27),
+    ],
+)
+def test_a_typed_name_only_counts_when_the_skill_was_started(home, counter, seen):
+    home.age(home.skill("ship"), 200)
+    counted(home, **counter)
+    home.typed("/ship now", "/w", days_old=27)
+    item = find(look(home), "ship")
+    assert (days(item), item.suggested) == (seen, seen is None)
+    assert ("Typed as /ship" in signs(item)) == (seen is not None)
+
+
+def test_a_hook_counts_when_its_program_cannot_be_found_from_here(old):
+    old.session("/w")
+    old.settings(hooks={"Stop": [{"hooks": [{"type": "command", "command": "graphify clear; b=$(git branch)"}]}]})
+    item = find(look(old), "graphify")
+    assert not item.suggested and signs(item)["A hook runs it, in every project"] == 0
+    assert "Its program, run by Claude" not in signs(item)
+
+
+def test_an_everyday_word_in_a_hook_does_not_count(home):
+    home.age(home.skill("review"), 200)
+    home.session("/w")
+    home.settings(hooks={"Stop": [{"hooks": [{"type": "command", "command": "review all"}]}]})
+    assert find(look(home), "review").suggested
+
+
+@pytest.mark.parametrize(
+    "command, used",
+    [
+        ("ls -d ~/.claude/skills/one", False),
+        ("ls ~/.claude/skills/one/", False),
+        ("cd ~/.claude/skills/one && python run.py", True),
+        ("cd ~/.claude && ls && cd skills/one && python run.py", True),
+        ("ls ~/.claude/skills/one/notes.txt", True),
+        ("S=~/.claude/skills/one; python $S/run.py", True),
+    ],
+)
+def test_naming_the_folder_of_a_skill_is_not_using_it(home, command, used):
+    home.age(home.skill("one"), 200)
+    home.session("/w", calls=[bash(command)], when=NOW - DAY)
+    assert find(look(home), "one").suggested is not used
+
+
+def remembered(home, **marks):
+    home.write_file(home.env.attic_dir / "seen.json", json.dumps({f"skill:user:{n}": m for n, m in marks.items()}))
+
+
+def test_a_date_from_older_rules_is_only_kept_where_no_record_reaches(home):
+    for name in ("wrong", "gone"):
+        home.age(home.skill(name), 300)
+    home.session("/w", when=NOW - 50 * DAY)
+    ago = {n: (NOW - n * DAY).timestamp() for n in (10, 80)}
+    remembered(home, wrong={"used": ago[10]}, gone={"used": ago[80]})
+    inv = look(home)
+    wrong, gone = find(inv, "wrong"), find(inv, "gone")
+    assert (wrong.use, wrong.suggested) == (None, True)  # the chats of that day are there, and show nothing
+    assert (days(gone), gone.suggested) == (80, False)
+    assert signs(gone)["Seen earlier by cc-attic"] == 80
+
+
+def test_a_date_found_by_the_rules_of_today_is_kept(home):
+    home.age(home.skill("one"), 300)
+    home.session("/w", when=NOW - 50 * DAY)
+    chat = home.session("/w", calls=[("Skill", {"skill": "one"}, "s1")], when=NOW - 5 * DAY)
+    assert days(find(look(home), "one")) == 5
+    chat.unlink()
+    assert days(find(look(home), "one")) == 5
+
+
 def test_reading_a_skill_counts_but_looking_through_all_of_them_does_not(home):
     for name in ("one", "two", "three", "four", "five"):
         home.age(home.skill(name), 200)
@@ -225,7 +307,8 @@ def test_a_pack_and_its_members_are_one_when_a_chat_looks_around(home):
     home.age(home.claude / "skills", 200)
     home.session("/w", calls=[bash(f"cat ~/.claude/skills/{n}/SKILL.md", n) for n in ("a1", "a2", "a3", "a4")])
     assert find(look(home), "a1").suggested  # four skills: only looking through them
-    home.session("/x", calls=[bash("ls ~/.claude/skills/a1 ~/.claude/skills/big-pack/a1 ~/.claude/skills/big-pack")])
+    a1, pack = "~/.claude/skills/a1/SKILL.md", "~/.claude/skills/big-pack"
+    home.session("/x", calls=[bash(f"cat {a1} {pack}/a1/SKILL.md {pack}/SKILL.md")])
     assert not find(look(home), "a1").suggested  # one skill, by two names, and its pack
 
 

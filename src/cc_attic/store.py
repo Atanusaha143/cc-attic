@@ -38,6 +38,9 @@ def write_private(path: Path, data: Any) -> None:
         raise
 
 
+_RULES = 2  # change it when something stops counting as a use
+
+
 class Store:
     def __init__(self, env: Env) -> None:
         self._dir = env.attic_dir
@@ -144,11 +147,15 @@ class Store:
         stamp = self._seen.get(item_id, {}).get(key)
         return datetime.fromtimestamp(stamp, UTC) if stamp is not None else None
 
-    def saw_use(self, item_id: str, last: datetime | None) -> datetime | None:
-        """Remember a use, and return the latest one ever seen."""
-        known = self._seen_time(item_id, "used")
-        if last and (known is None or last > known):
-            self._seen.setdefault(item_id, {})["used"] = last.timestamp()
+    def saw_use(self, item_id: str, last: datetime | None, since: datetime | None = None) -> datetime | None:
+        """Remember a use, and return the latest one ever seen. `since` is how far back the records go: what older
+        rules took for a use, and today's don't find in the same records, was none."""
+        known, row = self._seen_time(item_id, "used"), self._seen.get(item_id, {})
+        if known and since and known >= since and row.get("rules") != _RULES:
+            known = None
+            del row["used"]
+        if last and (known is None or last >= known):
+            self._seen.setdefault(item_id, {}).update(used=last.timestamp(), rules=_RULES)
             return last
         return known
 
