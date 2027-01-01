@@ -51,10 +51,6 @@ async def ask(pilot):
 async def confirm(pilot):
     await pilot.press("right", "enter")
     await ready(pilot)
-    if isinstance(pilot.app.screen, AskDialog):  # something may be the only copy
-        assert "may be the only copy" in on_screen(pilot)
-        await pilot.press("right", "enter")
-        await ready(pilot)
 
 
 def trash(home):
@@ -84,7 +80,8 @@ async def test_dialog_lists_everything_with_sizes_and_warnings(stocked):
         assert "settings of plugins" not in text
         assert "That frees no space until they are deleted" in text
         assert "2 chats go along, and are deleted for good after 30 days" in text
-        assert "1 may be the only copy. You are asked about it next" in text and "old-bot  in old-bot" not in text
+        once = "1 may be the only copy. Your Mac deletes it after 30 days and doesn't ask again."
+        assert once in in_dialog(pilot) and "old-bot  in old-bot" not in text
 
 
 async def test_cancel_is_preselected_and_escape_changes_nothing(stocked):
@@ -431,7 +428,7 @@ async def test_chats_of_an_only_copy_are_mentioned_too(stocked):
         await pick(pilot, "old-bot")
         await ask(pilot)
         text = on_screen(pilot)
-        assert "may be the only copy: git ignores docs" in text and "You are asked about it next" in text
+        assert "may be the only copy: git ignores docs" in text and "1 may be the only copy." in text
         assert "2 chats go along, and are deleted for good after 30 days" in text
 
 
@@ -522,33 +519,43 @@ async def test_a_worktree_says_why_it_stays_before_it_is_picked(stocked):
 # what may be the only copy
 
 
-async def test_an_only_copy_gets_a_question_of_its_own(stocked):
+async def test_one_page_asks_about_everything(stocked):
     async with opened(stocked) as pilot:
         await pilot.press("7")
-        await pick(pilot, "mine", "theirs")
-        await ask(pilot)
-        await pilot.press("right", "enter")
-        await ready(pilot)
-        text = in_dialog(pilot)
-        assert isinstance(pilot.app.screen, AskDialog) and "This may be the only copy" in text
-        assert "mine: no known source" in text and "theirs" not in text and "chat" not in text
-        assert "Your Mac deletes it after 30 days and doesn't ask again" in text
+        await pick(pilot, "theirs", "mine")
+        dialog = await ask(pilot)
+        assert [c.item.name for c in dialog.checks] == ["mine", "theirs"]  # what is at risk comes first
         await pilot.press("enter")  # Cancel is preselected
         await ready(pilot)
         assert trash(stocked).entries() == [] and len(pilot.app.main.selected) == 2
         await ask(pilot)
-        await confirm(pilot)
+        await pilot.press("right", "enter")
+        await ready(pilot)
+        assert pilot.app.screen is pilot.app.main and "Moved 2 things to the Trash" in said(pilot)
     assert {e.title for e in trash(stocked).entries()} == {"mine", "theirs"}
 
 
-async def test_unticked_only_copies_are_not_asked_about(stocked):
+async def test_several_only_copies_are_counted_even_on_a_low_screen(stocked):
+    stocked.write_file("w/old-bot/docs/plan.md")
+    async with opened(stocked, size=(80, 20)) as pilot:
+        await pilot.press("7")
+        await pick(pilot, "mine", "old-bot")
+        await ask(pilot)
+        text = in_dialog(pilot)
+        assert "2 may be the only copy. Your Mac deletes them after 30 days and doesn't ask again." in text
+        for part in ("2 may be the only copy.", "! may be the only copy: no known source", "Cancel", "Move to Trash"):
+            assert part in on_screen(pilot)
+
+
+async def test_unticked_only_copies_are_not_warned_about(stocked):
     async with opened(stocked) as pilot:
         await pilot.press("7")
         await pick(pilot, "mine", "theirs")
         dialog = await ask(pilot)
         dialog.list.highlighted = [c.item.name for c in dialog.checks].index("mine")
-        await pilot.press("space", "right", "enter")
-        await ready(pilot)
+        await pilot.press("space")
+        assert "1 may be the only copy" not in in_dialog(pilot)
+        await confirm(pilot)
         assert pilot.app.screen is pilot.app.main
     assert {e.title for e in trash(stocked).entries()} == {"theirs"}
 
@@ -561,9 +568,7 @@ async def test_when_the_mac_never_empties_its_trash(stocked):
         await ask(pilot)
         text = in_dialog(pilot)
         assert "You can restore them until it's emptied" in text and "30 days" not in text
-        await pilot.press("right", "enter")
-        await ready(pilot)
-        assert "Emptying the Mac Trash deletes it, and that doesn't ask again" in in_dialog(pilot)
+        assert "1 may be the only copy. Emptying the Mac Trash deletes it, and that doesn't ask again." in text
 
 
 async def test_settings_of_plugins_are_kept_by_the_app(stocked):
@@ -584,9 +589,6 @@ async def test_chats_that_go_along_are_always_mentioned(stocked):
         await pick(pilot, "old-bot")
         await ask(pilot)
         assert "2 chats go along, and are deleted for good when the Mac Trash is emptied" in in_dialog(pilot)
-        await pilot.press("right", "enter")
-        await ready(pilot)
-        assert "with its 2 chats" in in_dialog(pilot)
 
 
 async def test_what_became_an_only_copy_while_asking_stays(stocked):

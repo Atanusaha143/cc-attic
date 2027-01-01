@@ -124,8 +124,8 @@ Three sets of colours: `cca set colours slate`, `lamp` or `paper`.
 ## Safe by design
 
 - **It asks first**, shows everything that goes along, and starts on Cancel.
-- **What may be your only copy gets a question of its own.** That is work that isn't on a remote, files that git
-  ignores or doesn't know, and skills without a known source.
+- **It warns you about what may be your only copy**, and lists that first. That is work that isn't on a remote, files
+  that git ignores or doesn't know, and skills without a known source.
 - **Your computer deletes files, not cc-attic.** They wait in the Mac Trash, or the Trash of your Linux desktop, until
   that is emptied. Until then <kbd>r</kbd> puts them back where they were, and never overwrites anything.
 - **It stays on your computer.** It sends nothing anywhere and doesn't run in the background. Only the `claude` command

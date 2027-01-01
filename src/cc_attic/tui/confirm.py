@@ -211,8 +211,12 @@ class ConfirmDialog(Question[list[Item]]):
             when = f"after {days} days" if days else f"when {self._trash.bin.name} is emptied"
             lines.append((f"{chats} {go} deleted for good {when}.", p.fg))
         if copies:
-            them = "it" if copies == 1 else "them"
-            lines.append((f"{copies} may be the only copy. You are asked about {them} next.", p.risk))
+            them = "it" if copies == 1 else "them"  # the computer won't ask, so this has to be clear before they go
+            if days:
+                then = f"Your Mac deletes {them} after {days} days and doesn't ask again."
+            else:
+                then = f"Emptying {self._trash.bin.name} deletes {them}, and that doesn't ask again."
+            lines.append((f"{copies} may be the only copy. {then}", p.risk))
         if records:
             what = "This" if records == len(going) else f"Cleaning up {plural(records, 'record')} of missing folders"
             lines.append((f"{what} can't be undone: there is no folder to put anything back into.", p.risk))

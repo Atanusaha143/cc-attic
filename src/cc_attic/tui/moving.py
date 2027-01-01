@@ -15,7 +15,7 @@ from cc_attic.inventory import Inventory
 from cc_attic.model import Item
 from cc_attic.outcome import Outcome
 from cc_attic.plugin_ops import PluginOps
-from cc_attic.removal import Check, Looked, check, move_all
+from cc_attic.removal import Looked, check, move_all
 from cc_attic.store import Store
 from cc_attic.trash import Entry, Refused, Trash
 from cc_attic.tui.confirm import AskDialog, ConfirmDialog
@@ -88,36 +88,14 @@ class Mover:
             return
         ids, looked = {i.id for i in items}, Looked(self.app.env, inv)
 
-        def go(chosen: list[Item], agreed: set[str], yes: bool | None) -> None:
-            if yes and self.allowed():
-                self.start("moving", partial(self._move, chosen, inv, agreed, done))
-
         def decided(chosen: list[Item] | None) -> None:
-            if not chosen:
-                return
-            if copies := [c for c in dialog.going() if c.only_copy]:
-                self._ask_about_copies(copies, partial(go, chosen, {c.item.id for c in copies}))
-            else:
-                go(chosen, set(), True)
+            if chosen and self.allowed():
+                agreed = {c.item.id for c in dialog.going() if c.only_copy}  # those the dialog warned about
+                self.start("moving", partial(self._move, chosen, inv, agreed, done))
 
         look = partial(check, inv=inv, env=self.app.env, store=self.store, together=ids, looked=looked)
         dialog = ConfirmDialog(items, look, self.trash)
         self.app.push_screen(dialog, decided)
-
-    def _ask_about_copies(self, copies: Sequence[Check], go: Callable[[bool | None], None]) -> None:
-        """The computer won't ask before it deletes them, so this has to be clear before they go."""
-        them, bin = "it" if len(copies) == 1 else "them", self.trash.bin
-        lines = []
-        for c in copies[:10]:
-            chats = f", with its {plural(c.chats, 'chat')}" if c.chats else ""
-            lines.append(f"  {clean(full_name(c.item)).replace('  ', ' ')}{chats}: {', '.join(c.only_copy)}")
-        lines += [f"  and {len(copies) - 10} more"] if len(copies) > 10 else []
-        if bin.days:
-            lines += ["", f"Your Mac deletes {them} after {bin.days} days and doesn't ask again."]
-        else:
-            lines += ["", f"Emptying {bin.name} deletes {them}, and that doesn't ask again."]
-        title = "This may be the only copy" if len(copies) == 1 else f"These {len(copies)} may be the only copy"
-        self.app.push_screen(AskDialog(title, lines, "Move to Trash"), go)
 
     def _move(self, chosen: list[Item], inv: Inventory, agreed: set[str], done: Done) -> None:
         outcomes = move_all(chosen, inv, self.app.env, self.store, self.trash, self.ops, agreed)
