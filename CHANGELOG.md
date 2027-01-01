@@ -6,6 +6,7 @@
   files named like `PLAN.md`
 - New group "Other Markdown files" in a project: every Markdown file that git doesn't have. They may be your own notes,
   so they are listed but never suggested
+- Claude's setup in a project is grouped into skills, agents, commands, rules and settings
 - One page asks before moving, with the warning about a possible only copy on it
 
 ## 0.1.0

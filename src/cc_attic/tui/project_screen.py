@@ -44,6 +44,7 @@ KEYS: Keys = [
     ("esc", "back to the list. What you picked stays picked", ("escape",)),
     ("q", "quit", ("q",)),
 ]
+SETTINGS = "Settings and instructions"
 ABOUT = {
     "chats": "Your chats with Claude in this project. Their subagents' chats and file history belong to them.",
     "specs": "Markdown files in folders for specs, plans or designs, or named like one.",
@@ -73,6 +74,7 @@ class ProjectScreen(Browser[set[str]]):
         self.groups: list[Group] = []
         self.sort_by = SORTS[0]
         self._opened: set[str] = set()
+        self._nested: set[str] = set()  # what is below a kind in Claude's setup
         self._looking = True
         self.only_unused = False
 
@@ -119,18 +121,33 @@ class ProjectScreen(Browser[set[str]]):
         return sorted(items, key=key)
 
     def make_rows(self) -> list[Row]:
-        rows = []
+        rows: list[Row] = []
+        self._nested = set()
         for group in self.groups:
             shown = [i for i in group.items if i.suggested or not self.only_unused]
             shown = [i for i in shown if not self.search or self.matches(i.name, i.what, self._place(i))]
             if shown:
                 rows.append(Row(f"group:{group.key}", group.label, members=shown))
                 if self._all_open or group.key in self._opened:
-                    rows += [Row(i.id, i.name, i) for i in self._sorted(shown)]
+                    kinds = self._by_kind(shown) if group.key == "setup" else {}
+                    for kind, members in kinds.items() if len(kinds) > 1 else [("", shown)]:
+                        if kind:
+                            rows.append(Row(f"group:setup/{kind}", kind, members=members))
+                            self._nested |= {i.id for i in members}
+                        rows += [Row(i.id, i.name, i) for i in self._sorted(members)]
                     rows[-1].last = True
         if not self._all_open and not self._looking:
             rows.append(Row(self.project.id, WHOLE, self.project))
         return rows
+
+    @staticmethod
+    def _by_kind(items: Iterable[Item]) -> dict[str, list[Item]]:
+        """Claude's setup in a project holds several kinds of things, which are easier to read apart."""
+        names = {Kind.SKILL: "Skills", Kind.AGENT: "Agents", Kind.COMMAND: "Commands"}
+        found: dict[str, list[Item]] = {name: [] for name in (*names.values(), "Rules", SETTINGS)}
+        for item in items:
+            found[names.get(item.kind) or ("Rules" if item.name.startswith("rules/") else SETTINGS)].append(item)
+        return {name: members for name, members in found.items() if members}
 
     @property
     def _all_open(self) -> bool:
@@ -152,6 +169,10 @@ class ProjectScreen(Browser[set[str]]):
         p, sign, item = self.palette, self.sign(self.mark(row)), row.item
         if item is None:
             key = row.id.partition(":")[2]
+            if "/" in key:  # a kind inside Claude's setup, which is always open
+                left = Text.assemble("  ", sign, (row.name, f"bold {p.fg}"), (f"  {len(row.members)}", p.dim))
+                first = row.id == next(r.id for r in self.rows if r.id.startswith("group:setup/"))
+                return Card([*([] if first else self.gap()), (left, Text())])
             fold = "▾" if self._all_open or key in self._opened else "▸"
             picked = sum(i.id in self.selected for i in row.members)
             size = sum(i.size or 0 for i in row.members)
@@ -167,7 +188,8 @@ class ProjectScreen(Browser[set[str]]):
         date = day(when, self.app.now()) if when else ""
         title = item.what if item.what and item.what != item.name and item.kind is not Kind.CHAT else ""
         name = (clean(item.name), p.dim if item.lock else p.fg)
-        left = Text.assemble("  ", sign, name, (f"  {clean(title)}" if title else "", p.dim))
+        indent = "    " if item.id in self._nested else "  "
+        left = Text.assemble(indent, sign, name, (f"  {clean(title)}" if title else "", p.dim))
         why = "kept" if item.kept else item.lock or ("unused" if item.suggested else ", ".join(item.labels[:1]))
         colour = p.good if item.kept else p.accent if item.suggested else p.dim
         right = Text.assemble((clean(why, 24), colour), (f"{date:>14}{size_text(item.size):>9}", p.dim))
@@ -210,7 +232,7 @@ class ProjectScreen(Browser[set[str]]):
         if row is None:
             return Text()
         if row.item is None:
-            about = ABOUT[row.id.partition(":")[2]]
+            about = ABOUT[row.id.partition(":")[2].partition("/")[0]]
             title = Text(row.name, f"bold {p.fg}")
             return Stack(title, Text(plural(len(row.members), "item"), p.dim), Text(f"\n{about}", p.fg))
         back = self.app.mover.trash.way_back(row.item.kind)
@@ -250,7 +272,7 @@ class ProjectScreen(Browser[set[str]]):
         if row is None:
             return
         if row.item is None:
-            self._opened ^= {row.id.partition(":")[2]}
+            self._opened ^= {row.id.partition(":")[2].partition("/")[0]}
             self.rebuild()
         elif row.item is not self.project:
             self.action_preview()

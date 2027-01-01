@@ -198,6 +198,29 @@ async def test_preview_shows_text_without_terminal_codes(shop):
         assert isinstance(pilot.app.screen, ProjectScreen)
 
 
+async def test_claude_setup_is_grouped_by_kind(home):
+    p = home.repo("w/shop")
+    home.write(
+        p, ".claude/skills/b-skill/SKILL.md", ".claude/agents/helper.md", ".claude/commands/go.md",
+        ".claude/rules/style.md", "CLAUDE.md",
+    )  # fmt: skip
+    home.session(p)
+    async with opened(home) as pilot:
+        screen = await enter(pilot)
+        await go_to(pilot, "Claude setup")
+        await pilot.press("enter")
+        names = [r.name for r in screen.rows]
+        at = names.index("Claude setup")
+        assert names[at + 1 : at + 11] == [
+            "Skills", "b-skill", "Agents", "helper", "Commands", "go", "Rules", "rules/style.md",
+            "Settings and instructions", "CLAUDE.md",
+        ]  # fmt: skip
+        await go_to(pilot, "group:setup/Rules")
+        assert "Rules  1" in on_screen(pilot) and "1 item" in on_screen(pilot)
+        await pilot.press("space")
+        assert [i.name for i in screen.picked_items()] == ["rules/style.md"]
+
+
 async def test_secrets_in_settings_never_reach_the_screen(shop):
     async with opened(shop) as pilot:
         await enter(pilot)
