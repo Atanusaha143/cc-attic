@@ -48,6 +48,7 @@ async def test_a_project_opens_with_its_parts_and_nothing_picked(shop):
             "Chats", "Specs and plans", "Tool output", "Claude setup", "Memory", "Whole project folder"
         ]  # fmt: skip
         assert picked(screen) == set() and "~/w/shop" in on_screen(pilot)
+        assert " cc-attic   /  shop" in on_screen(pilot) and "≡" not in on_screen(pilot)
 
 
 async def test_picking_a_group_skips_kept_and_locked_files(shop):

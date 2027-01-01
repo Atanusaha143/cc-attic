@@ -240,7 +240,10 @@ class Line(Widget):
 
 class HeaderBar(Line):
     def title(self, palette: Palette, crumb: str = "", right: Text | None = None) -> None:
-        left = Text.assemble((" ▟▙ ", palette.accent), ("cc-attic", f"bold {palette.fg}"))
+        left, name = Text(), " cc-attic "  # on a label that runs from one colour to another, as in the logo
+        for n, letter in enumerate(name):
+            behind = _mix(palette.accent, palette.cool, n / (len(name) - 1))
+            left.append(letter, "bold reverse" if self.app.no_color else f"bold {palette.bg} on {behind}")
         if crumb:
             left.append(f"  /  {crumb}", palette.dim)
         self.show(left, right)
